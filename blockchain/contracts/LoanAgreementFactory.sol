@@ -326,4 +326,21 @@ contract LoanAgreementFactory {
     function getBorrowerRequestIds(address _borrower) external view returns (uint256[] memory) {
         return borrowerRequestIds[_borrower];
     }
+
+    /**
+     * @dev Returns a paginated slice of loan requests to prevent out-of-gas errors.
+     * @param offset Starting index (0-indexed).
+     * @param limit Maximum number of items to return.
+     */
+    function getRequestsPaginated(uint256 offset, uint256 limit) external view returns (LoanRequest[] memory) {
+        if (requestCounter == 0 || offset >= requestCounter) return new LoanRequest[](0);
+        uint256 end = offset + limit;
+        if (end > requestCounter) end = requestCounter;
+        uint256 size = end - offset;
+        LoanRequest[] memory page = new LoanRequest[](size);
+        for (uint256 i = 0; i < size; i++) {
+            page[i] = loanRequests[offset + i + 1];
+        }
+        return page;
+    }
 }

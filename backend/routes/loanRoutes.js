@@ -17,7 +17,7 @@ const { protect } = require('../middleware/authMiddleware');
 
 // Loan Request & Funding Flow
 router.post('/', protect, createLoanRequest);
-router.get('/', getPendingLoans);
+router.get('/', protect, getPendingLoans);
 router.get('/my', protect, getUserLoans);
 router.get('/my-ads', protect, getBorrowerAds);
 router.get('/lender/upcoming-payments', protect, getLenderUpcomingPayments);

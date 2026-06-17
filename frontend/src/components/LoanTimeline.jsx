@@ -11,39 +11,42 @@ const LoanTimeline = ({ status }) => {
     const currentStepIndex = steps.findIndex(s => s.id === status);
 
     return (
-        <div className="relative flex justify-between items-center w-full py-4">
-            {/* Background Line */}
-            <div className="absolute top-1/2 left-0 w-full h-0.5 -translate-y-1/2 z-0"></div>
+        <div className="w-full py-4">
+            <div className="relative flex justify-between items-center w-full">
+                {/* Background Line */}
+                <div className="absolute top-1/2 left-0 w-full h-0.5 -translate-y-1/2 z-0 bg-border"></div>
 
-            {/* Active Progress Line */}
-            <div
-                className="absolute top-1/2 left-0 h-0.5 0 0 -translate-y-1/2 z-0 transition-all duration-1000"
-                style={{ width: `${(currentStepIndex / (steps.length - 1)) * 100}%` }}
-            ></div>
+                {/* Active Progress Line */}
+                <div
+                    className="absolute top-1/2 left-0 h-0.5 bg-brand-accent -translate-y-1/2 z-0 transition-all duration-1000"
+                    style={{ width: `${(currentStepIndex / (steps.length - 1)) * 100}%` }}
+                ></div>
 
-            {steps.map((step, index) => {
-                const isActive = index <= currentStepIndex;
-                const isCurrent = index === currentStepIndex;
+                {steps.map((step, index) => {
+                    const isActive = index <= currentStepIndex;
 
-                return (
-                    <div key={step.id} className="relative z-10 flex flex-col items-center">
-                        <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center transition-all duration-300 ${isActive
-                            ? 'bg-card-bg border-border0 text-brand-accent0 '
-                            : 'bg-card-bg border-border text-text-primary'
-                            }`}>
-                            {isActive ? (
-                                <FiCheckCircle />
-                            ) : (
-                                <FiCircle />
-                            )}
+                    return (
+                        <div key={step.id} 
+                             aria-label={`Status: ${step.label} ${isActive ? "(Completed)" : ""}`}
+                             className="relative z-10 flex flex-col items-center">
+                            <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center transition-all duration-300 bg-card-bg ${isActive
+                                ? 'border-brand-accent text-brand-accent'
+                                : 'border-border text-text-secondary'
+                                }`}>
+                                {isActive ? (
+                                    <FiCheckCircle size={16} />
+                                ) : (
+                                    <FiCircle size={16} />
+                                )}
+                            </div>
+                            <span className={`text-[9px] md:text-[10px] font-semibold uppercase tracking-wider mt-2 transition-colors duration-300 text-center ${isActive ? 'text-text-primary font-bold' : 'text-text-secondary'
+                                }`}>
+                                {step.label}
+                            </span>
                         </div>
-                        <span className={`absolute -bottom-6 text-[10px] font-bold uppercase tracking-widest transition-colors duration-300 whitespace-nowrap ${isActive ? 'text-text-primary' : 'text-text-secondary0'
-                            }`}>
-                            {step.label}
-                        </span>
-                    </div>
-                );
-            })}
+                    );
+                })}
+            </div>
         </div>
     );
 };

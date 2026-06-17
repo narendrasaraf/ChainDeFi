@@ -5,6 +5,7 @@ const loanRequestSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
         required: true,
+        index: true,
     },
     amountRequested: {
         type: Number,
@@ -30,11 +31,13 @@ const loanRequestSchema = new mongoose.Schema({
         type: String,
         enum: ['Pending', 'Funded', 'Active', 'Repaid', 'Defaulted'],
         default: 'Pending',
+        index: true,
     },
     lender: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
         default: null, // Null until a lender accepts the request
+        index: true,
     },
     simulatedSmartContractId: {
         type: String,

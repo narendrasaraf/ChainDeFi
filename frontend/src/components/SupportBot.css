@@ -84,6 +84,23 @@
     letter-spacing: -0.01em;
 }
 
+.support-bot-reset {
+    background: none;
+    border: none;
+    color: white;
+    font-size: 16px;
+    cursor: pointer;
+    line-height: 1;
+    padding: 4px;
+    opacity: 0.7;
+    transition: opacity 0.2s, transform 0.3s;
+}
+
+.support-bot-reset:hover {
+    opacity: 1;
+    transform: rotate(-180deg);
+}
+
 .support-bot-close {
     background: none;
     border: none;
@@ -308,4 +325,15 @@
         width: 50px;
         height: 50px;
     }
+}
+
+.support-email-link {
+    color: #2563eb;
+    text-decoration: underline;
+    font-weight: 600;
+    transition: color 0.2s;
+}
+
+.support-email-link:hover {
+    color: #1d4ed8;
 }

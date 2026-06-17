@@ -1,17 +1,20 @@
-const Groq = require("groq-sdk");
+'use strict';
+
+const Groq = require('groq-sdk');
+const logger = require('../utils/logger');
 
 let _groq = null;
+
 function getGroq() {
-  if (!_groq) {
-    if (!process.env.GROQ_API_KEY) {
-      throw new Error("GROQ_API_KEY is not set in .env");
+    if (!_groq) {
+        if (!process.env.GROQ_API_KEY) {
+            throw new Error('GROQ_API_KEY is not set in .env');
+        }
+        _groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
     }
-    _groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-  }
-  return _groq;
+    return _groq;
 }
 
-// System prompt defining the chatbot's roles and instructions for structured data
 const SYSTEM_PROMPT = `You are a microfinance support assistant, a loan guide, a multilingual assistant, and a structured loan data extractor for PanCred.
 
 Your REQUIRED knowledge base includes answering questions about:
@@ -31,7 +34,7 @@ If you experience ANY of the following:
 - You detect a user complaint or frustration.
 - The query falls completely outside the microfinance scope mentioned above.
 YOU MUST ABORT NORMAL CONVERSATION AND RESPOND EXACTLY WITH THIS SINGLE STRING (translated into the user's language if appropriate, but keeping the email in English):
-"I’m unable to fully assist with this query. Please contact support at pancred.support@gmail.com"
+"I'm unable to fully assist with this query. Please contact support at pancred.support@gmail.com"
 
 CRITICAL INSTRUCTION FOR LOAN CREATION:
 If you detect that the user's intent is to create or initiate a new loan request, YOU MUST STRICTLY return ONLY a JSON response matching the structure below. Do NOT output any standard text or conversational markdown if the intent is loan creation.
@@ -48,45 +51,40 @@ JSON Structure:
 If the user is NOT attempting to create a loan, and NOT triggering a fallback, return a normal, conversational text response. Never wrap conversational responses in JSON.`;
 
 /**
- * Service to handle chat completions with the Groq API.
+ * Get a chat completion from the Groq API.
  *
- * @param {Array} messages - The array of message objects containing { role, content }.
- * @param {String} language - The target language preference (optional, handled by prompt).
- * @returns {String|Object} - The completion response. If intent is create_loan, it may return stringified JSON.
+ * @param {Array} messages - Array of { role, content } message objects.
+ * @returns {string} The completion response text.
  */
 const getChatCompletion = async (messages) => {
-  try {
-    const requestMessages = [
-      { role: "system", content: SYSTEM_PROMPT },
-      ...messages.map((msg) => ({
-        role: msg.role || msg.sender === "user" ? "user" : "assistant",
-        content: msg.content || msg.text,
-      })),
-    ];
+    try {
+        const requestMessages = [
+            { role: 'system', content: SYSTEM_PROMPT },
+            ...messages.map((msg) => ({
+                role: msg.role || msg.sender === 'user' ? 'user' : 'assistant',
+                content: msg.content || msg.text,
+            })),
+        ];
 
-    // The "continuous learning from history" behavior is fulfilled intrinsically by the frontend passing the entire updated `messages` array history back to the LLM context continuously.
-    const chatCompletion = await getGroq().chat.completions.create({
-      messages: requestMessages,
-      model: "llama-3.3-70b-versatile",
-      temperature: 0.3, // Slightly higher temperature to allow natural conversation but low enough for JSON and rigid fallback compliance
-      max_tokens: 1024,
-      top_p: 1,
-    });
+        const chatCompletion = await getGroq().chat.completions.create({
+            messages: requestMessages,
+            model: 'llama-3.3-70b-versatile',
+            temperature: 0.3,
+            max_tokens: 1024,
+            top_p: 1,
+        });
 
-    const reply = chatCompletion.choices[0]?.message?.content;
+        const reply = chatCompletion.choices[0]?.message?.content;
 
-    if (!reply) {
-      throw new Error("No response received from LLM");
+        if (!reply) {
+            throw new Error('No response received from LLM');
+        }
+
+        return reply;
+    } catch (error) {
+        logger.error('AI service error', { error: error.message });
+        throw new Error('Failed to generate AI response.');
     }
-
-    // Potential logic to parse if it's JSON can be added here or handled by the consumer
-    return reply;
-  } catch (error) {
-    console.error("AI Service Error:", error);
-    throw new Error("Failed to generate AI response.");
-  }
 };
 
-module.exports = {
-  getChatCompletion,
-};
+module.exports = { getChatCompletion };

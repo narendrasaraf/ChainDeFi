@@ -1,4 +1,5 @@
 import React from 'react';
+// eslint-disable-next-line no-unused-vars
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -11,14 +12,14 @@ const HowItWorks = () => {
     const navigate = useNavigate();
 
     const stepColors = [
-        { border: '#2563EB', iconBg: '#EFF6FF', iconColor: '#2563EB' },
-        { border: '#16A34A', iconBg: '#F0FDF4', iconColor: '#16A34A' },
-        { border: '#D97706', iconBg: '#FFFBEB', iconColor: '#D97706' },
-        { border: '#9333EA', iconBg: '#FAF5FF', iconColor: '#9333EA' },
-        { border: '#DC2626', iconBg: '#FEF2F2', iconColor: '#DC2626' },
-        { border: '#0D9488', iconBg: '#F0FDFA', iconColor: '#0D9488' },
-        { border: '#EA580C', iconBg: '#FFF7ED', iconColor: '#EA580C' },
-        { border: '#4F46E5', iconBg: '#EEF2FF', iconColor: '#4F46E5' },
+        { border: 'var(--brand-accent)', iconBg: 'var(--card-blue-bg)', iconColor: 'var(--brand-accent)' },
+        { border: 'var(--success)', iconBg: 'var(--card-green-bg)', iconColor: 'var(--success)' },
+        { border: 'var(--warning)', iconBg: 'var(--card-amber-bg)', iconColor: 'var(--warning)' },
+        { border: '#8B5CF6', iconBg: 'var(--card-purple-bg)', iconColor: '#8B5CF6' },
+        { border: 'var(--danger)', iconBg: 'var(--card-red-bg)', iconColor: 'var(--danger)' },
+        { border: '#0D9488', iconBg: 'var(--card-teal-bg)', iconColor: '#0D9488' },
+        { border: '#EA580C', iconBg: 'rgba(234, 88, 12, 0.1)', iconColor: '#EA580C' },
+        { border: '#4F46E5', iconBg: 'rgba(79, 70, 229, 0.1)', iconColor: '#4F46E5' },
     ];
 
     const steps = [
@@ -31,7 +32,7 @@ const HowItWorks = () => {
                 "Submit your 12-digit Aadhaar number for document verification",
                 "Pass a biometric liveness scan (webcam-based)",
                 "Connect your Ethereum wallet (MetaMask / WalletConnect)",
-                "Mint your Soulbound Identity NFT on Sepolia — non-transferable, permanent",
+                "Mint your Soulbound Identity NFT on Sepolia — permanent",
                 "Trust Score initialized at 300 pts, history entry created on-chain"
             ]
         },
@@ -123,11 +124,11 @@ const HowItWorks = () => {
     ];
 
     const trustEvents = [
-        { event: "NFT Minted", who: "Both", pts: "+300", color: '#2563EB' },
+        { event: "NFT Minted", who: "Both", pts: "+300", color: 'var(--brand-accent)' },
         { event: "First loan funded", who: "Lender", pts: "+50", color: '#0D9488' },
-        { event: "Subsequent loans funded", who: "Lender", pts: "+10", color: '#16A34A' },
-        { event: "First repayment", who: "Borrower", pts: "+100", color: '#9333EA' },
-        { event: "Subsequent repayments", who: "Borrower", pts: "+75", color: '#D97706' },
+        { event: "Subsequent loans funded", who: "Lender", pts: "+10", color: 'var(--success)' },
+        { event: "First repayment", who: "Borrower", pts: "+100", color: '#8B5CF6' },
+        { event: "Subsequent repayments", who: "Borrower", pts: "+75", color: 'var(--warning)' },
     ];
 
     return (
@@ -190,8 +191,7 @@ const HowItWorks = () => {
                 className="premium-card"
             >
                 <div className="flex items-center gap-3 mb-6">
-                    <div className="w-9 h-9 rounded-lg flex items-center justify-center"
-                        style={{ backgroundColor: '#EFF6FF', color: '#2563EB' }}>
+                    <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-[var(--card-blue-bg)] text-brand-accent">
                         <FiActivity size={16} />
                     </div>
                     <div>
@@ -202,7 +202,7 @@ const HowItWorks = () => {
                 <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                         <thead>
-                            <tr style={{ borderBottom: '1px solid #E2E8F0' }}>
+                            <tr className="border-b border-border">
                                 <th className="text-left text-xs font-semibold text-text-secondary uppercase tracking-wider pb-3">Event</th>
                                 <th className="text-left text-xs font-semibold text-text-secondary uppercase tracking-wider pb-3">Who</th>
                                 <th className="text-right text-xs font-semibold text-text-secondary uppercase tracking-wider pb-3">Points</th>
@@ -210,13 +210,13 @@ const HowItWorks = () => {
                         </thead>
                         <tbody>
                             {trustEvents.map((e, i) => (
-                                <tr key={i} className="hover:bg-slate-50 transition-colors" style={{ borderBottom: i < trustEvents.length - 1 ? '1px solid #F1F5F9' : 'none' }}>
+                                <tr key={i} className="hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors border-b border-border">
                                     <td className="py-3 font-medium text-text-primary">{e.event}</td>
                                     <td className="py-3 text-text-secondary">{e.who}</td>
                                     <td className="py-3 text-right font-bold" style={{ color: e.color }}>{e.pts}</td>
                                 </tr>
                             ))}
-                            <tr style={{ borderTop: '1px solid #E2E8F0' }}>
+                            <tr className="border-t border-border">
                                 <td colSpan={3} className="pt-4 text-xs font-semibold text-text-secondary uppercase tracking-wider">
                                     Max Score: 1000 pts · Capped per TrustScoreRegistry.sol
                                 </td>
@@ -234,25 +234,23 @@ const HowItWorks = () => {
                 className="grid grid-cols-1 md:grid-cols-3 gap-4"
             >
                 {[
-                    { tier: "Bronze Pilot", range: "0 – 99 pts", icon: <FiShield />, bg: '#FFF7ED', border: '#FED7AA', color: '#C2410C' },
-                    { tier: "Silver Verified", range: "100 – 299 pts", icon: <FiAward />, bg: '#F8FAFC', border: '#E2E8F0', color: '#64748B' },
-                    { tier: "Gold Elite", range: "300+ pts", icon: <FiStar />, bg: '#FFFBEB', border: '#FDE68A', color: '#D97706' },
+                    { tier: "Bronze Pilot", range: "0 – 99 pts", icon: <FiShield />, bg: 'bg-orange-50 dark:bg-orange-950/20', border: 'border-orange-200 dark:border-orange-900', color: 'text-orange-600 dark:text-orange-400', iconColor: '#C2410C' },
+                    { tier: "Silver Verified", range: "100 – 299 pts", icon: <FiAward />, bg: 'bg-card-bg', border: 'border-border', color: 'text-text-secondary', iconColor: 'var(--text-secondary)' },
+                    { tier: "Gold Elite", range: "300+ pts", icon: <FiStar />, bg: 'bg-[var(--card-amber-bg)]', border: 'border-[var(--card-amber-border)]', color: 'text-warning', iconColor: 'var(--warning)' },
                 ].map((t, i) => (
-                    <div key={i} className="premium-card text-center"
-                        style={{ backgroundColor: t.bg, borderColor: t.border }}>
-                        <div className="w-11 h-11 rounded-xl flex items-center justify-center mx-auto mb-3 text-lg"
-                            style={{ backgroundColor: 'white', color: t.color, border: `1px solid ${t.border}` }}>
+                    <div key={i} className={`premium-card text-center ${t.bg} ${t.border}`}>
+                        <div className="w-11 h-11 rounded-xl flex items-center justify-center mx-auto mb-3 text-lg border bg-bg-primary"
+                            style={{ color: t.iconColor }}>
                             {t.icon}
                         </div>
-                        <p className="text-base font-bold" style={{ color: t.color }}>{t.tier}</p>
+                        <p className={`text-base font-bold ${t.color}`}>{t.tier}</p>
                         <p className="text-xs font-medium text-text-secondary mt-1">{t.range}</p>
                     </div>
                 ))}
             </motion.div>
 
             {/* CTA */}
-            <div className="rounded-2xl p-10 text-center"
-                style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
+            <div className="rounded-2xl p-10 text-center bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)]">
                 <h2 className="text-2xl md:text-3xl font-bold text-text-primary mb-3" style={{ letterSpacing: '-0.01em' }}>
                     Ready to start your journey?
                 </h2>

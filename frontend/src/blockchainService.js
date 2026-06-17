@@ -1,5 +1,6 @@
 import { ethers } from 'ethers';
 import addresses from './contracts/addresses.json';
+import { logger } from './utils/logger';
 
 const IdentityABI = [
     "function mintIdentity() external",
@@ -43,10 +44,10 @@ export const getSBTCount = async () => {
         const raw = await withTimeout(provider.getStorage(IDENTITY_CONTRACT_ADDRESS, 7), 5000);
         const nextTokenId = parseInt(raw, 16);
         const total = nextTokenId > 0 ? nextTokenId - 1 : 0;
-        console.log(`[Blockchain] SBT total minted: ${total} (nextTokenId=${nextTokenId})`);
+        logger.info("SBT total minted", { total, nextTokenId });
         return total;
     } catch (err) {
-        console.error("[Blockchain] getSBTCount failed:", err);
+        logger.error("getSBTCount failed", err);
         return null;
     }
 };
@@ -89,36 +90,35 @@ export const mintIdentity = async (signer, onSent) => {
         throw new Error("Identity Contract not found at configured address on Sepolia. Please verify deployment.");
     }
 
-    console.log("[Blockchain] Checking if identity already exists for:", userAddr);
+    logger.info("Checking if identity already exists", { userAddr });
     const balance = await identityContract.balanceOf(userAddr);
     if (balance > 0n) {
-        console.log("[Blockchain] Identity already exists. Skipping mint.");
+        logger.info("Identity already exists, skipping mint", { userAddr });
         return {
             alreadyExists: true,
             address: userAddr
         };
     }
 
-    console.log("[Blockchain] Initiating Identity Mint to contract:", IDENTITY_CONTRACT_ADDRESS);
+    logger.info("Initiating Identity Mint to contract", { contractAddress: IDENTITY_CONTRACT_ADDRESS });
     try {
         // We use estimateGas explicitly to catch the revert reason early if possible
         try {
             await identityContract.mintIdentity.estimateGas();
         } catch (gasErr) {
-            console.warn("[Blockchain] Gas estimation failed, transaction will likely revert:", gasErr);
+            logger.warn("Gas estimation failed, transaction will likely revert", gasErr);
             if (gasErr.message.includes("Soulbound_AlreadyHasIdentity") || gasErr.message.includes("AlreadyHasIdentity")) {
                 throw new Error("This wallet already owns a Soulbound Identity.");
             }
         }
 
         const tx = await identityContract.mintIdentity();
-        console.log("[Blockchain] Mint transaction sent:", tx.hash);
-        console.log("[Blockchain] Transaction 'to' address:", tx.to);
+        logger.info("Mint transaction sent", { hash: tx.hash, to: tx.to });
 
         if (onSent) onSent(tx.hash);
 
         const receipt = await tx.wait();
-        console.log("[Blockchain] Mint confirmed in block:", receipt.blockNumber);
+        logger.info("Mint confirmed in block", { blockNumber: receipt.blockNumber });
 
         return {
             receipt,
@@ -129,7 +129,7 @@ export const mintIdentity = async (signer, onSent) => {
         if (err.message.includes("Soulbound_AlreadyHasIdentity")) {
             return { alreadyExists: true, address: userAddr };
         }
-        console.error("[Blockchain] Minting error:", err);
+        logger.error("Minting error", err);
         throw err;
     }
 };
@@ -145,7 +145,7 @@ export const checkIdentityOwnership = async (userAddress, customProvider = null,
             // 1. Verify code exists at the address to prevent decoding errors
             const code = await provider.getCode(IDENTITY_CONTRACT_ADDRESS);
             if (code === "0x" || code === "0x0") {
-                console.warn("[Blockchain] No contract code found at Identity address on Sepolia.");
+                logger.warn("No contract code found at Identity address on Sepolia.");
                 return false;
             }
 
@@ -155,26 +155,116 @@ export const checkIdentityOwnership = async (userAddress, customProvider = null,
                 provider
             );
             const balance = await identityContract.balanceOf(userAddress);
-            console.log(`[Blockchain] Identity Check for ${userAddress}: Balance = ${balance}`);
+            logger.info("Identity Check", { userAddress, balance: balance.toString() });
             return balance > 0n;
         };
 
         return await withTimeout(check(), timeoutMs, "Blockchain node is slow or rate-limited. Skipping on-chain check.");
     } catch (error) {
-        console.warn("[Blockchain] Ownership check failed or timed out:", error.message);
+        logger.warn("Ownership check failed or timed out", { message: error.message });
         return false;
     }
 };
+/**
+ * Translates raw ethers/MetaMask errors into concise, user-friendly messages.
+ * Ordered from most-specific to most-generic to prevent misclassification.
+ *
+ * @param {Error | unknown} error - The caught error object.
+ * @returns {string} Human-readable error message.
+ */
 export const parseBlockchainError = (error) => {
-    if (error.code === 'ACTION_REJECTED' || error.message?.includes('user rejected')) {
-        return "Transaction cancelled by user.";
+    const msg = error?.message || '';
+    const code = error?.code || '';
+    const reason = error?.reason || '';
+    const data = error?.data?.message || error?.error?.message || '';
+
+    // ── 1. User explicitly rejected the transaction in their wallet ──────────
+    if (
+        code === 'ACTION_REJECTED' ||
+        code === 4001 ||
+        msg.includes('user rejected') ||
+        msg.includes('User rejected') ||
+        msg.includes('User denied') ||
+        msg.includes('MetaMask Tx Signature: User denied')
+    ) {
+        return 'Transaction cancelled — you rejected the request in your wallet.';
     }
-    if (error.message?.includes('insufficient funds')) {
-        return "Insufficient Sepolia ETH for gas + value.";
+
+    // ── 2. Wrong network / chain ─────────────────────────────────────────────
+    if (
+        code === 'NETWORK_ERROR' ||
+        msg.includes('wrong network') ||
+        msg.includes('Incorrect Network') ||
+        msg.includes('chain ID') ||
+        msg.includes('chainId') ||
+        msg.includes('Please switch') ||
+        msg.includes('network changed')
+    ) {
+        return 'Wrong network — please switch your wallet to Sepolia Testnet and try again.';
     }
-    if (error.message?.includes('missing revert data')) {
-        return "Protocol Reverted: Likely identity verification failed or contract out of sync. Please ensure you have minted your Identity NFT.";
+
+    // ── 3. No Soulbound Identity NFT / protocol access denied ───────────────
+    if (
+        msg.includes('Soulbound_AlreadyHasIdentity') ||
+        msg.includes('AlreadyHasIdentity')
+    ) {
+        return 'This wallet already owns a Soulbound Identity — no need to mint again.';
     }
-    if (error.reason) return error.reason;
-    return error.message || "An unexpected blockchain error occurred.";
+    if (
+        msg.includes('No Identity') ||
+        msg.includes('NotVerified') ||
+        msg.includes('identity verification failed') ||
+        msg.includes('missing revert data')
+    ) {
+        return 'Protocol Access Denied — your wallet does not hold an Identity NFT. Visit Onboarding to mint one.';
+    }
+
+    // ── 4. Insufficient balance (ETH or ERC-20) ─────────────────────────────
+    if (msg.includes('insufficient funds') || msg.includes('insufficient balance')) {
+        return 'Insufficient balance — you do not have enough Sepolia ETH for gas fees and the transfer amount.';
+    }
+
+    // ── 5. ERC-20 allowance / approval not set ──────────────────────────────
+    if (
+        msg.includes('allowance') ||
+        msg.includes('ERC20: transfer amount exceeds allowance') ||
+        msg.includes('transfer amount exceeds allowance') ||
+        reason.includes('allowance')
+    ) {
+        return 'Token approval required — please approve the contract to spend your tUSDT before proceeding.';
+    }
+
+    // ── 6. Nonce too low (replay / rebroadcast conflict) ────────────────────
+    if (msg.includes('nonce too low') || msg.includes('replacement fee too low')) {
+        return 'Transaction nonce conflict — please reset your MetaMask account activity (Settings → Advanced → Reset Account) and retry.';
+    }
+
+    // ── 7. Gas estimation failed (will revert on-chain) ─────────────────────
+    if (msg.includes('execution reverted') || msg.includes('cannot estimate gas')) {
+        const inner = reason || data || msg;
+        return `Transaction would revert: ${inner.replace('execution reverted: ', '')}`;
+    }
+
+    // ── 8. RPC rate-limited or node unavailable ──────────────────────────────
+    if (
+        msg.includes('rate limit') ||
+        msg.includes('Too Many Requests') ||
+        msg.includes('timeout') ||
+        msg.includes('TIMEOUT') ||
+        code === 'SERVER_ERROR'
+    ) {
+        return 'RPC node is overloaded or rate-limiting requests — please wait a moment and retry.';
+    }
+
+    // ── 9. Contract not deployed at configured address ───────────────────────
+    if (msg.includes('not found at') || msg.includes('no bytecode') || msg.includes('0x0')) {
+        return 'Contract not found on Sepolia — the configured address may be stale. Contact the dev team.';
+    }
+
+    // ── 10. Generic structured reason from ethers ────────────────────────────
+    if (reason) return reason;
+    if (data) return data;
+
+    // ── 11. Fallback ─────────────────────────────────────────────────────────
+    return msg || 'An unexpected blockchain error occurred. Check the console for details.';
 };

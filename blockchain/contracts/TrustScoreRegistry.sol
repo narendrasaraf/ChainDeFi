@@ -21,6 +21,7 @@ contract TrustScoreRegistry is Ownable {
     error TrustScore_InvalidScore(uint256 score);
 
     mapping(address => bool) public authorized;
+    address public factory;
 
     /**
      * @dev Constructor sets the initial owner of the registry.
@@ -31,15 +32,23 @@ contract TrustScoreRegistry is Ownable {
     }
 
     modifier onlyAuthorized() {
-        require(owner() == msg.sender || authorized[msg.sender], "Not authorized");
+        require(owner() == msg.sender || msg.sender == factory || authorized[msg.sender], "Not authorized");
         _;
     }
 
     /**
      * @dev Authorize or deauthorize a contract/address.
      */
-    function setAuthorized(address addr, bool status) external onlyOwner {
+    function setAuthorized(address addr, bool status) external {
+        require(msg.sender == owner() || msg.sender == factory, "Not authorized");
         authorized[addr] = status;
+    }
+
+    /**
+     * @dev Sets the factory address allowed to authorize contracts.
+     */
+    function setFactory(address _factory) external onlyOwner {
+        factory = _factory;
     }
 
     /**

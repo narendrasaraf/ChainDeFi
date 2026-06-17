@@ -1,7 +1,11 @@
+'use strict';
+
 const { ethers } = require('ethers');
 const User = require('../models/User');
 const addressConfig = require('../contracts/addresses.json');
 const _tUSDTAbi = require('../contracts/MockUSDT.json');
+const logger = require('../utils/logger');
+
 const tUSDTAbi = Array.isArray(_tUSDTAbi) ? _tUSDTAbi : _tUSDTAbi.abi;
 
 const claimFaucet = async (req, res) => {
@@ -15,7 +19,6 @@ const claimFaucet = async (req, res) => {
         if (!user.walletAddress) {
             return res.status(400).json({ success: false, error: 'Wallet address not found in profile' });
         }
-
         if (user.hasClaimedFaucet) {
             return res.status(400).json({ success: false, error: 'Faucet already claimed' });
         }
@@ -42,11 +45,12 @@ const claimFaucet = async (req, res) => {
                 success = true;
                 break;
             } catch (error) {
-                console.error(`[Faucet] Attempt ${i + 1} failed for user ${user.walletAddress}:`, error.message);
-                if (i === maxRetries) {
-                    throw error;
-                }
-                // Wait 1 second before retrying
+                logger.error('Faucet mint attempt failed', {
+                    attempt: i + 1,
+                    wallet: user.walletAddress,
+                    error: error.message
+                });
+                if (i === maxRetries) throw error;
                 await new Promise(resolve => setTimeout(resolve, 1000));
             }
         }
@@ -55,13 +59,11 @@ const claimFaucet = async (req, res) => {
             user.hasClaimedFaucet = true;
             await user.save();
 
-            // Log purely JSON formatted event as requested
-            console.log(JSON.stringify({
-                event: "FaucetMint",
-                user: user.walletAddress,
+            logger.info('Faucet claimed', {
+                wallet: user.walletAddress,
                 amount: 1000,
-                txHash: txHash
-            }));
+                txHash
+            });
 
             return res.status(200).json({
                 success: true,
@@ -71,11 +73,9 @@ const claimFaucet = async (req, res) => {
         }
 
     } catch (error) {
-        console.error('[Faucet] Claim error:', error);
+        logger.error('Faucet claim error', { error: error.message });
         return res.status(500).json({ success: false, error: 'Failed to process faucet claim. Please try again later.' });
     }
 };
 
-module.exports = {
-    claimFaucet
-};
+module.exports = { claimFaucet };

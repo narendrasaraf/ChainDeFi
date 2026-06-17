@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import "./SupportBot.css";
+import { logger } from "../utils/logger";
 
 const SupportBot = () => {
     const [isOpen, setIsOpen] = useState(false);
@@ -47,6 +48,13 @@ const SupportBot = () => {
     const [inputValue, setInputValue] = useState("");
     const [isTyping, setIsTyping] = useState(false);
     const messagesEndRef = useRef(null);
+    const inputRef = useRef(null);
+
+    useEffect(() => {
+        if (escalated && inputRef.current) {
+            inputRef.current.blur();
+        }
+    }, [escalated]);
 
     const scrollToBottom = () => {
         if (messagesEndRef.current) {
@@ -174,7 +182,7 @@ const SupportBot = () => {
                 return updatedMessages;
             });
         } catch (error) {
-            console.error("Failed to fetch bot response:", error);
+            logger.error("Failed to fetch bot response", error);
             setIsTyping(false);
             const errorResponse = {
                 id: Date.now() + 1,
@@ -200,6 +208,14 @@ const SupportBot = () => {
                         <h4>{translations.title}</h4>
                         <div className="support-bot-header-controls">
                             <button
+                                className="support-bot-reset"
+                                onClick={handleReset}
+                                aria-label="Reset conversation"
+                                title="Start over"
+                            >
+                                ↺
+                            </button>
+                            <button
                                 className="support-bot-close"
                                 onClick={() => setIsOpen(false)}
                                 aria-label="Close Chat"
@@ -209,14 +225,22 @@ const SupportBot = () => {
                         </div>
                     </div>
 
-                    <div className="support-bot-messages">
+                    <div className="support-bot-messages" role="log" aria-live="polite" aria-label="Chat messages">
                         {messages.map((msg) => (
                             <div
                                 key={msg.id}
                                 className={`support-bot-message-wrapper ${msg.sender}`}
                             >
                                 <div className={`support-bot-message ${msg.sender}`}>
-                                    {msg.text}
+                                    {msg.text.includes("pancred.support@gmail.com") ? (
+                                        <>
+                                            {msg.text.split("pancred.support@gmail.com")[0]}
+                                            <a href="mailto:pancred.support@gmail.com" className="support-email-link">pancred.support@gmail.com</a>
+                                            {msg.text.split("pancred.support@gmail.com")[1]}
+                                        </>
+                                    ) : (
+                                        msg.text
+                                    )}
                                 </div>
                                 {msg.timestamp && (
                                     <span className="support-bot-timestamp">{msg.timestamp}</span>
@@ -237,6 +261,7 @@ const SupportBot = () => {
 
                     <div className="support-bot-input-area">
                         <input
+                            ref={inputRef}
                             type="text"
                             placeholder={
                                 escalated
@@ -245,7 +270,7 @@ const SupportBot = () => {
                             }
                             value={inputValue}
                             onChange={(e) => setInputValue(e.target.value)}
-                            onKeyPress={handleKeyPress}
+                            onKeyDown={handleKeyPress}
                             disabled={escalated || isTyping}
                             className="support-bot-input"
                         />
@@ -253,6 +278,7 @@ const SupportBot = () => {
                             className="support-bot-send"
                             onClick={handleSend}
                             disabled={escalated || isTyping || !inputValue.trim()}
+                            aria-label="Send message"
                         >
                             {translations.sendBtn}
                         </button>

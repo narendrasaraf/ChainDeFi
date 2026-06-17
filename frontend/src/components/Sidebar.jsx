@@ -1,3 +1,5 @@
+'use strict';
+
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -28,14 +30,11 @@ const Sidebar = ({ onClose }) => {
     };
 
     return (
-        <aside
-            className="w-[240px] h-screen flex flex-col pt-6 pb-5 px-3 overflow-hidden"
-            style={{ backgroundColor: '#FFFFFF', borderRight: '1px solid #E2E8F0' }}
-        >
+        <aside className="w-[240px] h-screen flex flex-col pt-6 pb-5 px-3 overflow-hidden bg-bg-primary border-r border-border shadow-sm">
             {/* Brand */}
             <div className="flex items-center justify-between mb-8 px-2 shrink-0">
                 <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ backgroundColor: '#2563EB' }}>
+                    <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-brand-accent">
                         <FiShield className="text-white" size={15} />
                     </div>
                     <div>
@@ -46,7 +45,8 @@ const Sidebar = ({ onClose }) => {
                 {onClose && (
                     <button
                         onClick={onClose}
-                        className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md text-text-secondary hover:text-text-primary hover:bg-slate-100 transition-all"
+                        aria-label="Close sidebar"
+                        className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md text-text-secondary hover:text-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer"
                     >
                         <FiX size={16} />
                     </button>
@@ -85,15 +85,16 @@ const Sidebar = ({ onClose }) => {
                 </div>
             </nav>
 
-            {/* Bottom: Wallet + Logout — always visible, never pushed off screen */}
-            <div className="shrink-0 pt-4 space-y-2" style={{ borderTop: '1px solid #E2E8F0' }}>
+            {/* Bottom: Wallet + Logout */}
+            <div className="shrink-0 pt-4 space-y-2 border-t border-border">
                 <div className="px-1 overflow-hidden flex justify-center py-1">
                     <ConnectButton accountStatus="avatar" chainStatus="icon" showBalance={false} />
                 </div>
 
                 <button
                     onClick={handleLogout}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-text-secondary hover:text-red-600 hover:bg-red-50 transition-all duration-150"
+                    aria-label="Sign Out"
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-text-secondary hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/20 transition-all duration-150 cursor-pointer"
                 >
                     <FiLogOut size={16} /> Sign Out
                 </button>

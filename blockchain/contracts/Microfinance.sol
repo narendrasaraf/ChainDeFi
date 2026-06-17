@@ -169,10 +169,11 @@ contract Microfinance is ReentrancyGuard {
 
         loan.repaid = true;
 
+        // Effects before interactions: update trust score first
+        trustScore.increment(loan.borrower);
+
         (bool success, ) = payable(loan.lender).call{value: msg.value}("");
         require(success, "Transfer to lender failed");
-
-        trustScore.increment(loan.borrower);
 
         emit LoanRepaid(_id, msg.sender);
     }
@@ -197,5 +198,22 @@ contract Microfinance is ReentrancyGuard {
             allLoans[i - 1] = loans[i];
         }
         return allLoans;
+    }
+
+    /**
+     * @dev Returns a paginated slice of loans to prevent out-of-gas errors.
+     * @param offset Starting index (0-indexed).
+     * @param limit Maximum number of items to return.
+     */
+    function getLoansPaginated(uint256 offset, uint256 limit) external view returns (Loan[] memory) {
+        if (loanCounter == 0 || offset >= loanCounter) return new Loan[](0);
+        uint256 end = offset + limit;
+        if (end > loanCounter) end = loanCounter;
+        uint256 size = end - offset;
+        Loan[] memory page = new Loan[](size);
+        for (uint256 i = 0; i < size; i++) {
+            page[i] = loans[offset + i + 1];
+        }
+        return page;
     }
 }

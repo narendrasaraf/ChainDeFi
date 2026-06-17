@@ -1,6 +1,6 @@
 module.exports = {
     apps: [{
-        name: "microfinance-api",
+        name: "pancred-api",
         script: "./index.js",
         instances: "max",
         exec_mode: "cluster",

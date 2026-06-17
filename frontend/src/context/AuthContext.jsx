@@ -1,6 +1,8 @@
+/* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import axios from 'axios';
 import { useDisconnect } from 'wagmi';
+import { logger } from '../utils/logger';
 
 const AuthContext = createContext();
 
@@ -19,7 +21,7 @@ api.interceptors.request.use(
                     config.headers.Authorization = `Bearer ${token}`;
                 }
             } catch (e) {
-                console.error("Failed to parse userInfo for interceptor", e);
+                logger.error("Failed to parse userInfo for interceptor", e);
             }
         }
         return config;
@@ -38,7 +40,7 @@ api.interceptors.response.use(
         }
 
         if (error.response?.status === 401) {
-            console.warn("Unauthorized detected. Clearing session.");
+            logger.warn("Unauthorized detected. Clearing session.");
             localStorage.removeItem('userInfo');
             localStorage.removeItem('isOnboarded');
             // We can't use navigate here because we are outside a component, 
@@ -60,7 +62,7 @@ export const AuthProvider = ({ children }) => {
             try {
                 setUserProfile(JSON.parse(userInfo));
             } catch (e) {
-                console.error("Failed to parse userInfo in useEffect", e);
+                logger.error("Failed to parse userInfo in useEffect", e);
                 localStorage.removeItem('userInfo');
             }
         }
@@ -78,17 +80,17 @@ export const AuthProvider = ({ children }) => {
                 return { success: true, user: data };
             }
         } catch (error) {
-            console.error("Login failed", error);
+            logger.error("Login failed", error);
             return { success: false, message: error.response?.data?.message || 'Login failed' };
         } finally {
             setLoading(false);
         }
     };
 
-    const walletLogin = async (walletAddress) => {
+    const walletLogin = async (walletAddress, signature) => {
         try {
             setLoading(true);
-            const response = await api.post('/users/wallet-login', { walletAddress });
+            const response = await api.post('/users/wallet-login', { walletAddress, signature });
             if (response.data.success) {
                 const data = response.data.data;
                 setUserProfile(data);
@@ -96,8 +98,8 @@ export const AuthProvider = ({ children }) => {
                 return { success: true, user: data };
             }
         } catch (error) {
-            console.error("Wallet login failed", error);
-            return { success: false, message: 'Wallet login failed' };
+            logger.error("Wallet login failed", error);
+            return { success: false, message: error.response?.data?.message || 'Wallet login failed' };
         } finally {
             setLoading(false);
         }
@@ -114,7 +116,7 @@ export const AuthProvider = ({ children }) => {
                 return { success: true, user: data };
             }
         } catch (error) {
-            console.error("Registration failed", error);
+            logger.error("Registration failed", error);
             return { success: false, message: error.response?.data?.message || 'Registration failed' };
         } finally {
             setLoading(false);
@@ -122,18 +124,18 @@ export const AuthProvider = ({ children }) => {
     };
 
     const logout = () => {
-        console.log("[Auth] Initiating session termination and wallet disconnection...");
+        logger.info("Initiating session termination and wallet disconnection...");
         try {
             disconnect();
         } catch (e) {
-            console.error("[Auth] Wallet disconnection failed during logout", e);
+            logger.error("Wallet disconnection failed during logout", e);
         }
         localStorage.removeItem('userInfo');
         localStorage.removeItem('isOnboarded');
         localStorage.removeItem('walletAddress');
         localStorage.removeItem('userRole');
         setUserProfile(null);
-        console.log("[Auth] Session cleared.");
+        logger.info("Session cleared.");
     };
 
     const updateRole = async (role) => {
@@ -146,7 +148,7 @@ export const AuthProvider = ({ children }) => {
                 localStorage.setItem('userInfo', JSON.stringify(data));
             }
         } catch (err) {
-            console.error("Update role failed", err);
+            logger.error("Update role failed", err);
         }
     }
 
@@ -168,7 +170,7 @@ export const AuthProvider = ({ children }) => {
                 return true;
             }
         } catch (err) {
-            console.error("KYC failed", err.response?.data || err);
+            logger.error("KYC failed", err.response?.data || err);
             return false;
         }
     }

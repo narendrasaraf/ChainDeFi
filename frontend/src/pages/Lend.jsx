@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ethers } from 'ethers';
 import { useAccount, useWalletClient } from 'wagmi';
+import { useAuth } from '../context/AuthContext';
 import toast from 'react-hot-toast';
 import {
     FiDollarSign, FiLoader, FiRefreshCw, FiUser,
@@ -9,6 +10,9 @@ import {
 import { parseBlockchainError, getSharedProvider } from '../blockchainService';
 import addresses from '../contracts/addresses.json';
 import _factoryJson from '../contracts/LoanAgreementFactory.json';
+import { logger } from '../utils/logger';
+import { MarketplaceSkeleton } from '../components/SkeletonCards';
+import OfflineBanner from '../components/OfflineBanner';
 
 const factoryAbi = Array.isArray(_factoryJson) ? _factoryJson : _factoryJson.abi;
 const INSURANCE_FEE = 0.01; // ETH
@@ -16,16 +20,22 @@ const INSURANCE_FEE = 0.01; // ETH
 const Lend = () => {
     const { address: walletAddress, isConnected } = useAccount();
     const { data: walletClient } = useWalletClient();
+    const { userProfile, isAuthenticated } = useAuth();
+
+    const hasMismatch = isAuthenticated && walletAddress && userProfile?.walletAddress &&
+        walletAddress.toLowerCase() !== userProfile.walletAddress.toLowerCase();
 
     const [requests, setRequests] = useState([]);
     const [loading, setLoading] = useState(false);
     const [funding, setFunding] = useState(null); // id of request being funded
+    const [errorMsg, setErrorMsg] = useState('');
 
     const hasFactory = !!addresses.loanFactory;
 
     const fetchRequests = useCallback(async () => {
         if (!hasFactory) return;
         setLoading(true);
+        setErrorMsg('');
         try {
             const provider = walletClient
                 ? new ethers.BrowserProvider(walletClient.transport)
@@ -33,7 +43,7 @@ const Lend = () => {
 
             const factory = new ethers.Contract(addresses.loanFactory, factoryAbi, provider);
             const raw = await factory.getAllRequests();
-            console.log('[Lend] getAllRequests() returned:', raw.length, 'entries');
+            logger.info('getAllRequests() returned', { count: raw.length });
 
             const formatted = raw
                 .filter(r => !r.funded) // Only show open (unfunded) requests
@@ -62,7 +72,8 @@ const Lend = () => {
 
             setRequests(formatted);
         } catch (err) {
-            console.error('[Lend] fetchRequests failed:', err);
+            logger.error('fetchRequests failed', err);
+            setErrorMsg('Unable to contact protocol registry. Please verify backend is online and contract addresses are correct.');
             toast.error('Failed to load marketplace. Try again.');
         } finally {
             setLoading(false);
@@ -132,13 +143,13 @@ const Lend = () => {
                         const parsed = factory.interface.parseLog(log);
                         if (parsed && parsed.name === 'LoanFunded') {
                             agreementAddress = parsed.args.agreementAddress;
-                            console.log('[Lend] 🏦 Agreement deployed at:', agreementAddress);
+                            logger.info('Agreement deployed', { address: agreementAddress });
                             break;
                         }
                     } catch { /* skip non-matching logs */ }
                 }
             } catch (e) {
-                console.error('[Lend] Failed to parse LoanFunded event:', e);
+                logger.error('Failed to parse LoanFunded event', e);
             }
 
             // ── Notify backend with the real agreement address ──────────────────────
@@ -159,16 +170,16 @@ const Lend = () => {
                             txHash: receipt.hash,
                         })
                     });
-                    console.log('[Lend] ✅ Agreement address registered with backend');
+                    logger.info('Agreement address registered with backend');
                 } catch (backendErr) {
-                    console.warn('[Lend] ⚠️ Failed to register agreement with backend:', backendErr);
+                    logger.warn('Failed to register agreement with backend', backendErr);
                 }
             }
 
             toast.success(`Loan #${request.id} funded! Agreement at ${agreementAddress?.slice(0, 10)}...`, { id: tid });
             fetchRequests();
         } catch (err) {
-            console.error('[Lend] fundLoanRequest failed:', err);
+            logger.error('fundLoanRequest failed', err);
             toast.error(parseBlockchainError(err), { id: tid });
         } finally {
             setFunding(null);
@@ -181,7 +192,7 @@ const Lend = () => {
             <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
                 <div>
                     <h1 className="text-2xl md:text-3xl font-bold text-text-primary flex items-center gap-3">
-                        <FiDollarSign style={{ color: '#2563EB' }} /> P2P Marketplace
+                        <FiDollarSign className="text-brand-accent" /> P2P Marketplace
                     </h1>
                     <p className="text-sm text-text-secondary mt-1">
                         Fund verified requests and earn protocol-secured yields.
@@ -189,13 +200,13 @@ const Lend = () => {
                 </div>
 
                 <div className="flex items-center gap-4">
-                    <span className="px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider bg-slate-100 text-slate-600 border border-slate-200">
+                    <span className="px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-border">
                         {requests.length} Open Requests
                     </span>
                     <button
                         onClick={fetchRequests}
                         disabled={loading}
-                        className="w-10 h-10 border border-slate-200 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-slate-50 transition-all"
+                        className="w-10 h-10 border border-border rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
                     >
                         <FiRefreshCw size={16} className={loading ? 'animate-spin' : ''} />
                     </button>
@@ -204,15 +215,15 @@ const Lend = () => {
 
             {/* Factory not deployed */}
             {!hasFactory && (
-                <div className="premium-card !border-red-100 bg-red-50">
+                <div className="premium-card card-red text-danger">
                     <div className="flex items-start gap-4">
-                        <FiAlertCircle className="text-red-500 shrink-0 mt-1" size={20} />
+                        <FiAlertCircle className="text-danger shrink-0 mt-1" size={20} />
                         <div>
-                            <h3 className="text-red-900 font-bold mb-2">Factory Not Deployed</h3>
-                            <p className="text-red-700 text-sm mb-4">
+                            <h3 className="font-bold mb-2 text-danger">Factory Not Deployed</h3>
+                            <p className="text-sm mb-4 text-danger/80">
                                 The protocol factory is missing on this network. Please deploy it to continue.
                             </p>
-                            <code className="block bg-white/50 border border-red-200 text-red-600 font-mono text-xs px-4 py-3 rounded-xl">
+                            <code className="block bg-bg-primary border border-[var(--card-red-border)] text-danger font-mono text-xs px-4 py-3 rounded-xl">
                                 npx hardhat run scripts/deployFactory.js --network sepolia
                             </code>
                         </div>
@@ -220,18 +231,25 @@ const Lend = () => {
                 </div>
             )}
 
+            {/* Connection Error Fallback */}
+            {!loading && hasFactory && errorMsg && (
+                <div className="mb-6">
+                    <OfflineBanner onRetry={fetchRequests} message={errorMsg} />
+                </div>
+            )}
+
             {/* Loading */}
             {loading && hasFactory && (
-                <div className="premium-card flex flex-col items-center justify-center gap-4 py-20">
-                    <FiLoader size={32} className="animate-spin" style={{ color: '#2563EB' }} />
-                    <p className="text-sm text-text-secondary font-medium animate-pulse uppercase tracking-widest">Syncing Marketplace...</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8">
+                    <MarketplaceSkeleton />
+                    <MarketplaceSkeleton />
                 </div>
             )}
 
             {/* Empty state */}
-            {!loading && hasFactory && requests.length === 0 && (
-                <div className="premium-card py-24 text-center border-2 border-dashed border-slate-200 bg-transparent">
-                    <div className="w-20 h-20 rounded-2xl flex items-center justify-center mx-auto bg-slate-50 text-slate-300 mb-6">
+            {!loading && hasFactory && requests.length === 0 && !errorMsg && (
+                <div className="premium-card py-24 text-center border-2 border-dashed border-border bg-transparent">
+                    <div className="w-20 h-20 rounded-2xl flex items-center justify-center mx-auto bg-slate-100 dark:bg-slate-800 text-text-secondary mb-6">
                         <FiDollarSign size={40} />
                     </div>
                     <div>
@@ -249,8 +267,7 @@ const Lend = () => {
                     {requests.map(request => (
                         <div
                             key={request.id}
-                            className="premium-card hover:shadow-lg transition-all duration-300 group"
-                            style={{ borderLeft: '4px solid #10B981' }}
+                            className="premium-card hover:shadow-lg transition-all duration-300 group border-l-4 border-l-success"
                         >
                             {/* Top: ID + borrower */}
                             <div className="flex justify-between items-start mb-6">
@@ -265,7 +282,7 @@ const Lend = () => {
                                         </span>
                                     </div>
                                 </div>
-                                <span className="px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wide bg-emerald-50 text-emerald-600 border border-emerald-100">
+                                <span className="badge-success">
                                     +{request.yieldPct}% Yield
                                 </span>
                             </div>
@@ -280,15 +297,15 @@ const Lend = () => {
 
                             {/* Stats Grid */}
                             <div className="grid grid-cols-3 gap-4 mb-8">
-                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+                                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-border text-center">
                                     <p className="text-[9px] text-text-secondary font-bold uppercase tracking-widest mb-1">Total Return</p>
                                     <p className="text-sm font-bold text-text-primary">{request.totalRepayment} {request.mode === 0 ? 'ETH' : 'tUSDT'}</p>
                                 </div>
-                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+                                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-border text-center">
                                     <p className="text-[9px] text-text-secondary font-bold uppercase tracking-widest mb-1">Duration</p>
                                     <p className="text-sm font-bold text-text-primary">{request.durationInMonths}m</p>
                                 </div>
-                                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+                                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-border text-center">
                                     <p className="text-[9px] text-text-secondary font-bold uppercase tracking-widest mb-1">Monthly</p>
                                     <p className="text-sm font-bold text-text-primary">{request.monthlyPayment}</p>
                                 </div>
@@ -297,12 +314,15 @@ const Lend = () => {
                             {/* Fund button */}
                             <button
                                 onClick={() => handleFund(request)}
-                                disabled={!isConnected || funding === request.id}
-                                className="w-full btn-primary !py-4"
+                                disabled={!isConnected || funding === request.id || hasMismatch}
+                                title={hasMismatch ? "Wallet address mismatch. Switch accounts in wallet extension." : ""}
+                                className="w-full btn-primary !py-4 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                                {funding === request.id
-                                    ? <><FiLoader className="animate-spin" size={16} /> Deploying Agreement...</>
-                                    : <><FiZap size={15} /> Fund Loan Request</>
+                                {hasMismatch 
+                                    ? "Mismatched Wallet Address" 
+                                    : funding === request.id
+                                        ? <><FiLoader className="animate-spin" size={16} /> Deploying Agreement...</>
+                                        : <><FiZap size={15} /> Fund Loan Request</>
                                 }
                             </button>
                         </div>
@@ -312,11 +332,11 @@ const Lend = () => {
 
             {/* Protocol note */}
             {hasFactory && (
-                <div className="rounded-2xl p-6 bg-slate-50 border border-slate-200 border-dashed flex items-start gap-4">
+                <div className="rounded-2xl p-6 bg-slate-50 dark:bg-slate-800/30 border border-border border-dashed flex items-start gap-4">
                     <FiCheckCircle className="text-emerald-500 shrink-0 mt-0.5" size={18} />
                     <div className="text-xs text-text-secondary leading-relaxed">
                         <p className="font-bold text-text-primary mb-1">Protocol Execution Protocol</p>
-                        <p>Funding a request triggers the instant on-chain deployment of a <code className="bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-600">LoanAgreement</code>. Principal moves directly to the borrower. All returns are secured by the smart contract's immutable logic.</p>
+                        <p>Funding a request triggers the instant on-chain deployment of a <code className="bg-bg-primary px-1.5 py-0.5 rounded border border-border text-text-secondary">LoanAgreement</code>. Principal moves directly to the borrower. All returns are secured by the smart contract's immutable logic.</p>
                     </div>
                 </div>
             )}

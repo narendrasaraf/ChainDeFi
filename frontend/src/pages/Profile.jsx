@@ -1,5 +1,8 @@
+'use strict';
+
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+// eslint-disable-next-line no-unused-vars
 import { motion } from 'framer-motion';
 import {
     FiUser, FiShield, FiAward, FiActivity, FiExternalLink,
@@ -11,13 +14,14 @@ import { checkIdentityOwnership, getSharedProvider } from '../blockchainService'
 import addresses from '../contracts/addresses.json';
 import trustScoreAbi from '../contracts/TrustScoreRegistry.json';
 import toast from 'react-hot-toast';
+import { logger } from '../utils/logger';
 
 const IDENTITY_CONTRACT_ADDRESS = addresses.identity;
 
 const getTier = (score) => {
-    if (score >= 300) return { label: 'Gold Elite', color: '#D97706', bg: '#FFFBEB', border: '#FDE68A' };
-    if (score >= 100) return { label: 'Silver Verified', color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0' };
-    return { label: 'Bronze Pilot', color: '#C2410C', bg: '#FFF7ED', border: '#FED7AA' };
+    if (score >= 300) return { label: 'Gold Elite', className: 'bg-[var(--card-amber-bg)] text-warning border border-[var(--card-amber-border)]' };
+    if (score >= 100) return { label: 'Silver Verified', className: 'bg-card-bg text-text-secondary border border-border' };
+    return { label: 'Bronze Pilot', className: 'bg-[var(--card-red-bg)] text-danger border border-[var(--card-red-border)]' };
 };
 
 const Profile = () => {
@@ -46,7 +50,7 @@ const Profile = () => {
                         setOnChainTrustScore(Number(score));
                     }
                 } catch (err) {
-                    console.error("Chain Data fetch error:", err);
+                    logger.error("Chain Data fetch error", err);
                 } finally {
                     setNftLoading(false);
                 }
@@ -69,20 +73,19 @@ const Profile = () => {
     const progressPercent = Math.min(100, (onChainTrustScore / 1000) * 100);
 
     return (
-        <div className="space-y-6 md:space-y-8 p-1">
+        <div className="space-y-6 md:space-y-8 p-1 text-text-primary">
             {/* Page Header */}
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                 <div>
-                    <h1 className="text-2xl md:text-3xl font-bold text-text-primary">My Profile</h1>
+                    <h1 className="text-2xl md:text-3xl font-bold">My Profile</h1>
                     <p className="text-sm text-text-secondary mt-1">Your decentralized identity on the PanCred protocol.</p>
                 </div>
                 {/* Trust Score Badge */}
-                <div className="flex items-center gap-3 px-5 py-3 rounded-xl"
-                    style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
-                    <FiAward style={{ color: '#2563EB' }} size={20} />
+                <div className="flex items-center gap-3 px-5 py-3 rounded-xl bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)] text-brand-accent">
+                    <FiAward size={20} />
                     <div>
                         <p className="text-xs text-text-secondary font-medium">On-Chain Score</p>
-                        <p className="text-xl font-bold" style={{ color: '#2563EB' }}>{onChainTrustScore}</p>
+                        <p className="text-xl font-bold">{onChainTrustScore}</p>
                     </div>
                 </div>
             </div>
@@ -92,25 +95,26 @@ const Profile = () => {
                 <div className="lg:col-span-2 space-y-6">
                     {/* Identity Info */}
                     <section className="premium-card">
-                        <div className="flex items-center gap-2 mb-6">
-                            <FiUser style={{ color: '#2563EB' }} size={16} />
+                        <div className="flex items-center gap-2 mb-6 text-brand-accent">
+                            <FiUser size={16} />
                             <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">Account Details</span>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                             <div>
                                 <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Full Name</label>
-                                <p className="text-lg font-semibold text-text-primary">{userProfile?.name || 'Protocol User'}</p>
+                                <p className="text-lg font-semibold">{userProfile?.name || 'Protocol User'}</p>
                                 <p className="text-sm text-text-secondary">{userProfile?.email}</p>
                             </div>
 
                             <div>
                                 <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Wallet Address</label>
-                                <div className="flex items-center gap-2 p-3 rounded-xl" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                                <div className="flex items-center gap-2 p-3 rounded-xl bg-card-bg border border-border">
                                     <p className="font-mono text-xs text-text-secondary truncate flex-1">{walletAddr || '—'}</p>
                                     {walletAddr && (
                                         <button onClick={() => copyAddress(walletAddr)}
-                                            className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary hover:bg-slate-100 transition-all">
+                                            aria-label="Copy wallet address"
+                                            className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer">
                                             <FiCopy size={13} />
                                         </button>
                                     )}
@@ -119,10 +123,9 @@ const Profile = () => {
 
                             <div className="md:col-span-2">
                                 <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Protocol Role</label>
-                                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl"
-                                    style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
-                                    <div className="w-2 h-2 rounded-full" style={{ backgroundColor: '#2563EB' }}></div>
-                                    <p className="text-sm font-semibold" style={{ color: '#1D4ED8' }}>{role}</p>
+                                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)] text-brand-accent">
+                                    <div className="w-2 h-2 rounded-full bg-brand-accent"></div>
+                                    <p className="text-sm font-semibold">{role}</p>
                                 </div>
                             </div>
                         </div>
@@ -131,12 +134,11 @@ const Profile = () => {
                     {/* Trust Score Progress */}
                     <section className="premium-card">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                            <div className="flex items-center gap-2">
-                                <FiStar style={{ color: '#2563EB' }} size={16} />
+                            <div className="flex items-center gap-2 text-brand-accent">
+                                <FiStar size={16} />
                                 <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">Trust Progression</span>
                             </div>
-                            <span className="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-semibold"
-                                style={{ backgroundColor: tier.bg, color: tier.color, border: `1px solid ${tier.border}` }}>
+                            <span className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-semibold ${tier.className}`}>
                                 {tier.label}
                             </span>
                         </div>
@@ -144,19 +146,18 @@ const Profile = () => {
                         <div className="space-y-4">
                             <div className="flex justify-between text-sm font-medium">
                                 <span className="text-text-secondary">Network Strength</span>
-                                <span className="font-bold text-text-primary">{onChainTrustScore} <span className="text-text-secondary font-normal">/ 1000 pts</span></span>
+                                <span className="font-bold">{onChainTrustScore} <span className="text-text-secondary font-normal">/ 1000 pts</span></span>
                             </div>
-                            <div className="h-3 w-full rounded-full" style={{ backgroundColor: '#E2E8F0' }}>
+                            <div className="h-3 w-full rounded-full bg-border">
                                 <motion.div
                                     initial={{ width: 0 }}
                                     animate={{ width: `${progressPercent}%` }}
                                     transition={{ duration: 0.8, ease: 'easeOut' }}
-                                    className="h-full rounded-full"
-                                    style={{ backgroundColor: '#2563EB' }}
+                                    className="h-full rounded-full bg-brand-accent"
                                 />
                             </div>
                             <p className="text-xs text-text-secondary leading-relaxed flex items-start gap-2">
-                                <FiActivity size={13} className="flex-shrink-0 mt-0.5" style={{ color: '#2563EB' }} />
+                                <FiActivity size={13} className="flex-shrink-0 mt-0.5 text-brand-accent" />
                                 Trust score is recalculated on-chain after every repayment. Higher scores unlock increased capital ceilings and lower fee structures.
                             </p>
                         </div>
@@ -167,18 +168,17 @@ const Profile = () => {
                 <aside className="space-y-6">
                     {/* SBT Card */}
                     <div className="premium-card text-center">
-                        <div className={`w-20 h-20 mx-auto mb-5 rounded-2xl flex items-center justify-center transition-all duration-300`}
-                            style={{
-                                backgroundColor: hasNft ? '#EFF6FF' : '#F8FAFC',
-                                border: `2px solid ${hasNft ? '#BFDBFE' : '#E2E8F0'}`
-                            }}>
-                            <FiShield size={40} style={{ color: hasNft ? '#2563EB' : '#94A3B8' }} />
+                        <div className={`w-20 h-20 mx-auto mb-5 rounded-2xl flex items-center justify-center transition-all duration-300 border-2 ${hasNft
+                                ? 'bg-[var(--card-blue-bg)] border-[var(--card-blue-border)] text-brand-accent'
+                                : 'bg-card-bg border-border text-text-secondary'
+                            }`}>
+                            <FiShield size={40} />
                         </div>
-                        <h4 className="text-lg font-bold text-text-primary mb-1">PanCred ID</h4>
+                        <h4 className="text-lg font-bold mb-1">PanCred ID</h4>
                         <p className="text-xs text-text-secondary font-medium uppercase tracking-wider mb-5">Soulbound Identity NFT</p>
 
                         {nftLoading ? (
-                            <FiLoader className="animate-spin mx-auto" size={18} style={{ color: '#2563EB' }} />
+                            <FiLoader className="animate-spin mx-auto text-brand-accent" size={18} />
                         ) : (
                             <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold ${hasNft ? 'badge-success' : 'badge'}`}>
                                 {hasNft ? <><FiCheckCircle size={13} /> Verified</> : 'Not Detected'}
@@ -186,7 +186,7 @@ const Profile = () => {
                         )}
 
                         {hasNft && (
-                            <div className="mt-5 pt-5" style={{ borderTop: '1px solid #E2E8F0' }}>
+                            <div className="mt-5 pt-5 border-t border-border">
                                 <a
                                     href={`https://sepolia.etherscan.io/address/${IDENTITY_CONTRACT_ADDRESS}`}
                                     target="_blank"
@@ -204,14 +204,14 @@ const Profile = () => {
                         <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider">Protocol Contracts</p>
                         <div className="space-y-4">
                             <div>
-                                <p className="text-xs font-semibold text-text-primary mb-1.5">Identity Gateway</p>
-                                <div className="p-2.5 rounded-xl" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                                <p className="text-xs font-semibold mb-1.5">Identity Gateway</p>
+                                <div className="p-2.5 rounded-xl bg-card-bg border border-border">
                                     <p className="text-xs font-mono text-text-secondary truncate">{addresses.identity}</p>
                                 </div>
                             </div>
                             <div>
-                                <p className="text-xs font-semibold text-text-primary mb-1.5">Reputation Engine</p>
-                                <div className="p-2.5 rounded-xl" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                                <p className="text-xs font-semibold mb-1.5">Reputation Engine</p>
+                                <div className="p-2.5 rounded-xl bg-card-bg border border-border">
                                     <p className="text-xs font-mono text-text-secondary truncate">{addresses.trustScore}</p>
                                 </div>
                             </div>

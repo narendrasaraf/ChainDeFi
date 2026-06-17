@@ -1,77 +1,83 @@
 const mongoose = require('mongoose');
 const { createClient } = require('redis');
+const logger = require('../utils/logger');
 
+const MAX_DB_RETRIES = 10;
+let dbRetryCount = 0;
 
 const connectDB = async () => {
     try {
         const conn = await mongoose.connect(process.env.MONGO_URI, {
-            // Recommended options
-            // Short server selection timeout helps surface DNS/connection issues faster
             serverSelectionTimeoutMS: 10000,
-            // Force IPv4 in some environments where IPv6/DNS causes SRV resolution issues
             family: 4
         });
-        console.log(`MongoDB Connected: ${conn.connection.host}`);
+        logger.info('MongoDB connected', { host: conn.connection.host });
+        dbRetryCount = 0;
     } catch (error) {
-        console.error(`Error connecting to MongoDB: ${error.message}`);
-        console.error('MongoDB error code:', error.code);
-        console.error(error.stack);
+        logger.error('MongoDB connection failed', {
+            message: error.message,
+            code: error.code
+        });
 
-        // Helpful hint for SRV/DNS failures
         if (error.message && error.message.includes('querySrv')) {
-            console.warn('SRV DNS lookup failed. Try running:');
-            console.warn(`  nslookup -type=SRV _mongodb._tcp.${extractHostFromUri(process.env.MONGO_URI)}`);
-            console.warn('Or obtain the standard (mongodb://) connection string from MongoDB Atlas and set `MONGO_URI` accordingly.');
+            logger.warn('SRV DNS lookup failed', {
+                hint: `nslookup -type=SRV _mongodb._tcp.${extractHostFromUri(process.env.MONGO_URI)}`
+            });
         }
 
-        // If SRV/DNS failed and a non-SRV fallback is provided, try it once
+        // SRV fallback
         if (process.env.MONGO_URI_FALLBACK && error.message && error.message.includes('querySrv')) {
             try {
-                console.log('Attempting MongoDB fallback using MONGO_URI_FALLBACK');
+                logger.info('Attempting MongoDB fallback connection');
                 const fallbackConn = await mongoose.connect(process.env.MONGO_URI_FALLBACK, {
                     serverSelectionTimeoutMS: 10000,
                     family: 4
                 });
-                console.log(`MongoDB Connected (fallback): ${fallbackConn.connection.host}`);
+                logger.info('MongoDB connected via fallback', { host: fallbackConn.connection.host });
+                dbRetryCount = 0;
                 return;
             } catch (fbErr) {
-                console.error('Fallback MongoDB connection failed:', fbErr.message);
-                console.error(fbErr.stack);
+                logger.error('Fallback MongoDB connection failed', { message: fbErr.message });
             }
         }
 
-        // If the initial connection fails, retry after a few seconds
-        setTimeout(connectDB, 5000);
+        // Retry with exponential backoff
+        dbRetryCount++;
+        if (dbRetryCount > MAX_DB_RETRIES) {
+            logger.error('Max DB retries exceeded, exiting', { maxRetries: MAX_DB_RETRIES });
+            process.exit(1);
+        }
+        const delay = Math.min(5000 * Math.pow(2, dbRetryCount - 1), 60000);
+        logger.info('Retrying DB connection', {
+            attempt: dbRetryCount,
+            maxRetries: MAX_DB_RETRIES,
+            delayMs: delay
+        });
+        setTimeout(connectDB, delay);
     }
 };
 
 function extractHostFromUri(uri) {
     try {
-        // remove prefix like mongodb+srv:// and credentials
         const stripped = uri.replace(/^mongodb(?:\+srv)?:\/\//, '');
-        // remove credentials if present
         const afterCreds = stripped.includes('@') ? stripped.split('@')[1] : stripped;
-        // host is up to first slash
         return afterCreds.split('/')[0];
-    } catch (e) {
+    } catch {
         return '<your-atlas-host>';
     }
 }
+
 let redisClient;
 
 const connectRedis = async () => {
     try {
-        redisClient = createClient({
-            url: process.env.REDIS_URL
-        });
-
-        redisClient.on('error', (err) => console.log('Redis Client Error', err));
-
+        redisClient = createClient({ url: process.env.REDIS_URL });
+        redisClient.on('error', (err) => logger.warn('Redis client error', { message: err.message }));
         await redisClient.connect();
-        console.log('Redis connected successfully');
+        logger.info('Redis connected');
     } catch (err) {
-        console.error(`Error connecting to Redis: ${err.message}`);
+        logger.error('Redis connection failed', { message: err.message });
     }
-}
+};
 
 module.exports = { connectDB, connectRedis, getRedisClient: () => redisClient };

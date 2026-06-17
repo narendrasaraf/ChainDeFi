@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth, api } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { ethers } from 'ethers';
+// eslint-disable-next-line no-unused-vars
 import { motion, AnimatePresence } from 'framer-motion';
 import { FaceLivenessDetector } from '@aws-amplify/ui-react-liveness';
 import '@aws-amplify/ui-react/styles.css';
+import { logger } from '../utils/logger';
 
 const LIVENESS_API = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 import {
@@ -22,15 +24,14 @@ import {
     FiActivity
 } from 'react-icons/fi';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
-import { useAccount, useConfig, useWalletClient, useSwitchChain } from 'wagmi';
+import { useAccount, useWalletClient, useSwitchChain } from 'wagmi';
 import { mintIdentity, checkIdentityOwnership } from '../blockchainService';
 import toast from 'react-hot-toast';
 
 const Onboarding = () => {
-    const { userProfile, updateRole, submitKyc, logout } = useAuth();
+    const { userProfile, updateRole, submitKyc } = useAuth();
     const navigate = useNavigate();
     const { address, isConnected: walletConnected, chainId } = useAccount();
-    const config = useConfig();
     const { data: walletClient, status: walletClientStatus } = useWalletClient();
     const { switchChain } = useSwitchChain();
 
@@ -46,19 +47,18 @@ const Onboarding = () => {
     const savedStep = rawSavedStep === 7 && !isOnboardedFlag ? 2 : rawSavedStep;
     const [currentStep, setCurrentStepRaw] = useState(savedStep);
     const [loading, setLoading] = useState(false);
-    const [walletConfirmed, setWalletConfirmed] = useState(false);
 
     // Wrapped setter that also persists to sessionStorage
-    const setCurrentStep = (step) => {
+    const setCurrentStep = useCallback((step) => {
         sessionStorage.setItem(stepKey, String(step));
         setCurrentStepRaw(step);
-    };
+    }, [stepKey]);
 
     const isOnboarded = localStorage.getItem("isOnboarded") === "true";
     const isAuthenticated = !!userProfile;
 
     useEffect(() => {
-        console.log(`[Onboarding] State Update - Step: ${currentStep}, Wallet: ${walletConnected}, Client Status: ${walletClientStatus}, Chain ID: ${chainId}, Auth: ${isAuthenticated}, Onboarded: ${isOnboarded}`);
+        logger.debug("State Update", { currentStep, walletConnected, walletClientStatus, chainId, isAuthenticated, isOnboarded });
     }, [currentStep, walletConnected, walletClientStatus, chainId, isAuthenticated, isOnboarded]);
 
     useEffect(() => {
@@ -73,13 +73,13 @@ const Onboarding = () => {
                 setCurrentStep(2);
             } else if (userProfile?.kycStatus === 'Pending') {
                 setCurrentStep(3);
-                console.log("[Onboarding] jumping to step 3 based on kycStatus");
+                logger.info("Jumping to step 3 based on kycStatus");
             } else if (userProfile?.kycStatus === 'FaceVerified') {
                 setCurrentStep(5);
-                console.log("[Onboarding] jumping to step 5 based on kycStatus");
+                logger.info("Jumping to step 5 based on kycStatus");
             }
         }
-    }, [userProfile, isAuthenticated, isOnboarded, currentStep, walletConnected]);
+    }, [userProfile, isAuthenticated, isOnboarded, currentStep, walletConnected, navigate, setCurrentStep]);
 
     const handleExitOnboarding = () => {
         const confirmExit = window.confirm("Are you sure you want to exit? Your setup progress will be reset.");
@@ -104,7 +104,7 @@ const Onboarding = () => {
     // Persist aadhaar to sessionStorage whenever it changes
     useEffect(() => {
         if (aadhaar) sessionStorage.setItem(aadhaarKey, aadhaar);
-    }, [aadhaar]);
+    }, [aadhaar, aadhaarKey]);
 
     const progress = ((currentStep - 1) / 6) * 100;
 
@@ -126,6 +126,7 @@ const Onboarding = () => {
             toast.success('Role assigned', { id: tid });
             setCurrentStep(3);
         } catch (err) {
+            logger.error('Failed to set role in onboarding', err);
             toast.error('Failed to update role', { id: tid });
         } finally {
             setLoading(false);
@@ -146,6 +147,7 @@ const Onboarding = () => {
                 setCurrentStep(4);
             }
         } catch (err) {
+            logger.error('Failed to verify Aadhaar in onboarding', err);
             toast.error('Identity verification failed', { id: tid });
         } finally {
             setLoading(false);
@@ -212,10 +214,10 @@ const Onboarding = () => {
             setLivenessPhase('error');
             setLivenessError(e.message);
         }
-    }, [livenessSessionId]);
+    }, [livenessSessionId, setCurrentStep]);
 
     const handleLivenessError = useCallback((err) => {
-        console.error('[Liveness]', err);
+        logger.error('Liveness error', err);
         setLivenessError(err?.message || 'Camera or network error');
         setLivenessPhase('idle');
         setLivenessSessionId(null);
@@ -224,16 +226,15 @@ const Onboarding = () => {
     // No auto-progression from wallet to mint anymore to prevent "bypassing"
     const handleWalletConnectionProceed = () => {
         if (walletConnected && address) {
-            setWalletConfirmed(true);
             setCurrentStep(6);
-            console.log("[Onboarding] Manual wallet confirmation received. Proceeding to Mint.");
+            logger.info("Manual wallet confirmation received, proceeding to Mint");
         } else {
             toast.error("Please connect your wallet first.");
         }
     };
 
     const handleMintNft = async () => {
-        console.log(`[Onboarding] Mint attempt. Status: ${walletClientStatus}, Client: ${!!walletClient}, Chain: ${chainId}`);
+        logger.info("Mint attempt", { walletClientStatus, clientExists: !!walletClient, chainId });
 
         if (!walletConnected) {
             return toast.error("Please connect your wallet first.");
@@ -244,7 +245,7 @@ const Onboarding = () => {
             try {
                 await switchChain({ chainId: 11155111 });
             } catch (e) {
-                console.error("Failed to switch chain", e);
+                logger.error("Failed to switch chain", e);
                 return toast.error("Please manually switch your wallet to Sepolia network.");
             }
             return;
@@ -287,7 +288,7 @@ const Onboarding = () => {
             sessionStorage.removeItem(aadhaarKey);
             setCurrentStep(7);
         } catch (err) {
-            console.error("Mint error:", err);
+            logger.error("Mint error", err);
             toast.error(err.message || 'Minting failed. Check network.', { id: tid });
         } finally {
             setLoading(false);
@@ -305,10 +306,10 @@ const Onboarding = () => {
                 }
             });
         }
-    }, [currentStep, address]);
+    }, [currentStep, address, walletClient, setCurrentStep]);
 
     return (
-        <div className="min-h-screen flex flex-col items-center justify-start py-10 md:py-20 px-4 md:px-6 font-sans" style={{ backgroundColor: '#FFFFFF' }}>
+        <div className="min-h-screen flex flex-col items-center justify-start py-10 md:py-20 px-4 md:px-6 font-sans bg-bg-primary text-text-primary">
             {/* Exit Button */}
             <button
                 onClick={handleExitOnboarding}
@@ -319,36 +320,45 @@ const Onboarding = () => {
 
             {/* Stepper */}
             <div className="w-full max-w-3xl mb-10 md:mb-14 mt-8">
-                <div className="flex justify-between items-center mb-4 overflow-x-auto pb-2 gap-4 md:gap-0">
-                    {steps.map((s, idx) => (
-                        <div key={s.id} className="flex flex-col items-center flex-shrink-0 min-w-[60px]">
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center border-2 transition-all duration-500 ${currentStep > s.id
-                                    ? 'border-transparent text-white'
-                                    : currentStep === s.id
-                                        ? 'border-transparent text-white'
-                                        : 'text-text-secondary'
-                                }`}
-                                style={{
-                                    backgroundColor: currentStep >= s.id ? '#2563EB' : '#F1F5F9',
-                                    borderColor: currentStep >= s.id ? '#2563EB' : '#E2E8F0',
-                                    color: currentStep >= s.id ? 'white' : '#64748B',
-                                }}>
+                {/* Desktop Stepper */}
+                <div className="hidden md:flex justify-between items-center mb-4 gap-4">
+                    {steps.map((s) => (
+                        <div key={s.id} 
+                             aria-current={currentStep === s.id ? "step" : undefined}
+                             aria-label={`Step ${s.id - 1} of 6: ${s.title} ${currentStep > s.id ? "(Completed)" : currentStep === s.id ? "(Current Step)" : ""}`}
+                             className="flex flex-col items-center flex-shrink-0 min-w-[60px]">
+                            <div className={`w-9 h-9 rounded-full flex items-center justify-center border-2 transition-all duration-500 ${
+                                currentStep >= s.id
+                                    ? 'bg-brand-accent border-brand-accent text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 border-border text-text-secondary'
+                            }`}>
                                 {currentStep > s.id ? <FiCheckCircle size={15} /> : s.icon}
                             </div>
-                            <span className="text-[10px] mt-2 font-semibold uppercase tracking-wider"
-                                style={{ color: currentStep >= s.id ? '#2563EB' : '#94A3B8' }}>
+                            <span className={`text-[10px] mt-2 font-semibold uppercase tracking-wider ${
+                                currentStep >= s.id ? 'text-brand-accent' : 'text-text-secondary'
+                            }`}>
                                 {s.title}
                             </span>
                         </div>
                     ))}
                 </div>
-                <div className="h-1.5 w-full rounded-full" style={{ backgroundColor: '#E2E8F0' }}>
+
+                {/* Mobile Stepper */}
+                <div className="flex md:hidden flex-col items-center justify-center mb-4">
+                    <span className="text-[10px] font-bold text-text-secondary uppercase tracking-widest">
+                        Onboarding Progress
+                    </span>
+                    <span className="text-lg font-bold text-text-primary mt-1">
+                        Step {currentStep - 1} of 6: {steps.find(s => s.id === currentStep)?.title || 'Finalizing'}
+                    </span>
+                </div>
+
+                <div className="h-1.5 w-full rounded-full bg-border">
                     <motion.div
                         initial={{ width: 0 }}
                         animate={{ width: `${progress}%` }}
                         transition={{ duration: 0.4 }}
-                        className="h-full rounded-full"
-                        style={{ backgroundColor: '#2563EB' }}
+                        className="h-full rounded-full bg-brand-accent"
                     />
                 </div>
             </div>
@@ -364,24 +374,16 @@ const Onboarding = () => {
                             <p className="text-sm text-text-secondary mb-10">How will you participate in the PanCred protocol?</p>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
                                 <button onClick={() => handleRoleSelect('Lender')}
-                                    className="group p-7 rounded-2xl border-2 transition-all text-left hover:shadow-md"
-                                    style={{ backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }}
-                                    onMouseEnter={e => e.currentTarget.style.borderColor = '#2563EB'}
-                                    onMouseLeave={e => e.currentTarget.style.borderColor = '#BFDBFE'}>
-                                    <div className="w-12 h-12 rounded-xl flex items-center justify-center mb-5 transition-all"
-                                        style={{ backgroundColor: '#DBEAFE', color: '#2563EB' }}>
+                                    className="group p-7 rounded-2xl border-2 transition-all text-left hover:shadow-md bg-blue-50 dark:bg-blue-950/20 border-blue-200 dark:border-blue-800 hover:border-brand-accent dark:hover:border-brand-accent">
+                                    <div className="w-12 h-12 rounded-xl flex items-center justify-center mb-5 transition-all bg-blue-100 dark:bg-blue-900/50 text-brand-accent">
                                         <FiBriefcase size={24} />
                                     </div>
                                     <h3 className="text-lg font-bold text-text-primary mb-1.5">Lender</h3>
                                     <p className="text-sm text-text-secondary leading-relaxed">Deploy capital to secure, protocol-verified loan requests and earn transparent interest.</p>
                                 </button>
                                 <button onClick={() => handleRoleSelect('Borrower')}
-                                    className="group p-7 rounded-2xl border-2 transition-all text-left hover:shadow-md"
-                                    style={{ backgroundColor: '#FAF5FF', borderColor: '#E9D5FF' }}
-                                    onMouseEnter={e => e.currentTarget.style.borderColor = '#9333EA'}
-                                    onMouseLeave={e => e.currentTarget.style.borderColor = '#E9D5FF'}>
-                                    <div className="w-12 h-12 rounded-xl flex items-center justify-center mb-5 transition-all"
-                                        style={{ backgroundColor: '#EDE9FE', color: '#9333EA' }}>
+                                    className="group p-7 rounded-2xl border-2 transition-all text-left hover:shadow-md bg-purple-50 dark:bg-purple-950/20 border-purple-200 dark:border-purple-800 hover:border-purple-500 dark:hover:border-purple-500">
+                                    <div className="w-12 h-12 rounded-xl flex items-center justify-center mb-5 transition-all bg-purple-100 dark:bg-purple-900/50 text-purple-600 dark:text-purple-400">
                                         <FiUser size={24} />
                                     </div>
                                     <h3 className="text-lg font-bold text-text-primary mb-1.5">Borrower</h3>
@@ -398,9 +400,10 @@ const Onboarding = () => {
                             <h2 className="text-2xl md:text-3xl font-bold text-text-primary mb-2 text-center">Aadhaar Verification</h2>
                             <p className="text-sm text-text-secondary text-center mb-8">We use decentralized verification to issue your Soulbound ID.</p>
                             <form onSubmit={handleAadhaarSubmit} className="space-y-5">
-                                <div className="rounded-2xl p-7" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-                                    <label className="block text-sm font-medium text-text-primary mb-2 text-center">12-Digit Aadhaar Number</label>
+                                <div className="rounded-2xl p-7 bg-card-bg border border-border">
+                                    <label htmlFor="aadhaar" className="block text-sm font-medium text-text-primary mb-2 text-center">12-Digit Aadhaar Number</label>
                                     <input
+                                        id="aadhaar"
                                         type="text" maxLength={12} value={aadhaar}
                                         onChange={(e) => setAadhaar(e.target.value.replace(/\D/g, ''))}
                                         placeholder="0000 0000 0000"
@@ -424,9 +427,8 @@ const Onboarding = () => {
 
                             {livenessPhase === 'idle' && (
                                 <div className="flex flex-col items-center gap-6">
-                                    <div className="w-20 h-20 rounded-full flex items-center justify-center"
-                                        style={{ backgroundColor: '#EFF6FF' }}>
-                                        <FiCamera size={40} style={{ color: '#2563EB' }} />
+                                    <div className="w-20 h-20 rounded-full flex items-center justify-center bg-blue-50 dark:bg-blue-950/20">
+                                        <FiCamera size={40} className="text-brand-accent" />
                                     </div>
                                     <p className="text-sm text-text-secondary max-w-sm">AWS will prompt you to move your face into an oval. The check takes about 5 seconds.</p>
                                     <button onClick={startLivenessSession} className="btn-primary !px-10 !py-3.5">
@@ -437,7 +439,7 @@ const Onboarding = () => {
 
                             {livenessPhase === 'loading' && (
                                 <div className="flex flex-col items-center gap-4 py-10">
-                                    <FiLoader size={40} className="animate-spin" style={{ color: '#2563EB' }} />
+                                    <FiLoader size={40} className="animate-spin text-brand-accent" />
                                     <p className="text-sm text-text-secondary animate-pulse">Initialising secure session…</p>
                                 </div>
                             )}
@@ -458,7 +460,7 @@ const Onboarding = () => {
 
                             {livenessPhase === 'error' && (
                                 <div className="flex flex-col items-center gap-4 py-8">
-                                    <p className="text-sm font-medium" style={{ color: '#DC2626' }}>{livenessError || 'Something went wrong'}</p>
+                                    <p className="text-sm font-medium text-danger">{livenessError || 'Something went wrong'}</p>
                                     <button onClick={startLivenessSession} className="btn-primary !px-8 !py-3">
                                         Retry
                                     </button>
@@ -473,11 +475,9 @@ const Onboarding = () => {
                             <span className="section-label">Step 4 of 6</span>
                             <h2 className="text-2xl md:text-3xl font-bold text-text-primary mb-2">Connect Wallet</h2>
                             <p className="text-sm text-text-secondary mb-8">Anchor your verified identity to a Web3 wallet.</p>
-                            <div className="rounded-2xl p-10 mb-5 flex flex-col items-center gap-6"
-                                style={{ backgroundColor: '#F8FAFC', border: '2px dashed #E2E8F0' }}>
-                                <div className="w-16 h-16 rounded-2xl flex items-center justify-center"
-                                    style={{ backgroundColor: '#EFF6FF' }}>
-                                    <FiPocket size={32} style={{ color: '#2563EB' }} />
+                            <div className="rounded-2xl p-10 mb-5 flex flex-col items-center gap-6 bg-card-bg border-2 border-dashed border-border">
+                                <div className="w-16 h-16 rounded-2xl flex items-center justify-center bg-blue-50 dark:bg-blue-950/20">
+                                    <FiPocket size={32} className="text-brand-accent" />
                                 </div>
                                 <div className="w-full overflow-hidden flex justify-center">
                                     <ConnectButton />
@@ -504,17 +504,15 @@ const Onboarding = () => {
                             <h2 className="text-2xl md:text-3xl font-bold text-text-primary mb-2">Mint Soulbound ID</h2>
                             <p className="text-sm text-text-secondary mb-8">Minting your immutable identity token on Ethereum Sepolia.</p>
 
-                            <div className="rounded-2xl p-8 mb-6 flex flex-col items-center"
-                                style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
-                                <FiShield size={56} style={{ color: '#2563EB' }} className="mb-4" />
+                            <div className="rounded-2xl p-8 mb-6 flex flex-col items-center bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800">
+                                <FiShield size={56} className="text-brand-accent mb-4" />
                                 <h4 className="font-bold text-lg text-text-primary mb-1">PanCred ID</h4>
                                 <p className="text-xs text-text-secondary font-mono mt-1 truncate w-full text-center">{address}</p>
                                 {txnHash && (
-                                    <div className="mt-5 p-3.5 rounded-xl w-full text-left"
-                                        style={{ backgroundColor: '#DBEAFE', border: '1px solid #93C5FD' }}>
-                                        <p className="text-xs font-semibold mb-1" style={{ color: '#1D4ED8' }}>Transaction Broadcasting</p>
+                                    <div className="mt-5 p-3.5 rounded-xl w-full text-left bg-blue-100 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
+                                        <p className="text-xs font-semibold mb-1 text-blue-700 dark:text-blue-400">Transaction Broadcasting</p>
                                         <a href={`https://sepolia.etherscan.io/tx/${txnHash}`} target="_blank" rel="noreferrer"
-                                            className="text-xs font-mono flex items-center gap-1.5 hover:underline" style={{ color: '#2563EB' }}>
+                                            className="text-xs font-mono flex items-center gap-1.5 hover:underline text-brand-accent">
                                             View on Explorer <FiExternalLink size={11} />
                                         </a>
                                     </div>
@@ -528,7 +526,7 @@ const Onboarding = () => {
                                             <FiXCircle size={14} /> Wrong Network
                                         </div>
                                         <button onClick={() => switchChain({ chainId: 11155111 })}
-                                            className="text-sm font-medium underline underline-offset-2" style={{ color: '#D97706' }}>
+                                            className="text-sm font-medium underline underline-offset-2 text-warning">
                                             Switch to Sepolia
                                         </button>
                                     </div>
@@ -560,9 +558,8 @@ const Onboarding = () => {
                     {/* SUCCESS */}
                     {currentStep === 7 && (
                         <motion.div key="s7" initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="text-center py-8">
-                            <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6"
-                                style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                                <FiCheckCircle size={40} style={{ color: '#16A34A' }} />
+                            <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6 bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800">
+                                <FiCheckCircle size={40} className="text-success" />
                             </div>
                             <h2 className="text-3xl md:text-4xl font-bold text-text-primary mb-3">Setup Complete!</h2>
                             <p className="text-sm text-text-secondary max-w-md mx-auto mb-10 leading-relaxed">

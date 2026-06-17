@@ -18,10 +18,10 @@ import HowItWorks from "./pages/HowItWorks";
 import LivenessVerification from "./pages/LivenessVerification";
 import { useAuth } from "./context/AuthContext";
 import { useAccount } from "wagmi";
-import { checkIdentityOwnership } from "./blockchainService";
 import { useState, useEffect } from "react";
 import Layout from "./components/Layout";
 import SupportBot from "./components/SupportBot";
+import { logger } from "./utils/logger";
 
 const ProtectedRoute = ({
   children,
@@ -31,17 +31,14 @@ const ProtectedRoute = ({
 }) => {
   const isOnboarded = localStorage.getItem("isOnboarded") === "true";
 
-  console.log("--- ProtectedRoute Debug ---");
-  console.log("Wallet Connected:", walletConnected);
-  console.log("Authenticated:", isAuthenticated);
-  console.log("Onboarded:", isOnboarded);
+  logger.debug("ProtectedRoute evaluation", { walletConnected, isAuthenticated, isOnboarded });
 
   if (loading) {
     return (
       <div className="min-h-screen bg-bg-primary flex justify-center items-center text-text-primary font-medium">
         <div className="flex flex-col items-center gap-4">
           <div className="w-12 h-12 border-4 border-fintech-accent border-t-transparent rounded-full animate-spin"></div>
-          <span className="animate-pulse tracking-widest uppercase text-xs font-bold text-text-secondary0 text-center">
+          <span className="animate-pulse tracking-widest uppercase text-xs font-bold text-text-secondary text-center">
             Protocol Synchronizing...
           </span>
         </div>
@@ -70,10 +67,7 @@ function App() {
   const isOnboarded = localStorage.getItem("isOnboarded") === "true";
 
   useEffect(() => {
-    console.log("--- App State Refresh ---");
-    console.log("Wallet Connected:", walletConnected);
-    console.log("Authenticated:", isAuthenticated);
-    console.log("Onboarded:", isOnboarded);
+    logger.debug("App state refresh", { walletConnected, isAuthenticated, isOnboarded });
 
     // Just a small delay to ensure auth state is settled
     const timer = setTimeout(() => {
@@ -100,26 +94,27 @@ function App() {
           />
           <Route path="/signin" element={<SignIn />} />
           <Route path="/signup" element={<Signup />} />
+          <Route path="/how-it-works" element={<><Navbar /><HowItWorks /></>} />
 
           {/* Steps & Onboarding */}
           <Route
             path="/onboarding"
             element={
               combinedLoading ? (
-                <div className="min-h-screen bg-card-bg flex justify-center items-center text-text-primary">
+                <div className="min-h-screen bg-bg-primary flex justify-center items-center text-text-primary">
                   <div className="flex flex-col items-center gap-4">
                     <div className="w-12 h-12 border-4 border-fintech-accent border-t-transparent rounded-full animate-spin"></div>
-                    <span className="animate-pulse tracking-widest uppercase text-xs font-bold text-text-secondary0">Protocol Synchronizing...</span>
+                    <span className="animate-pulse tracking-widest uppercase text-xs font-bold text-text-secondary text-center">
+                      Protocol Synchronizing...
+                    </span>
                   </div>
                 </div>
-              ) : isAuthenticated ? (
-                isOnboarded ? (
-                  <Navigate to="/dashboard" replace />
-                ) : (
-                  <Onboarding />
-                )
-              ) : (
+              ) : !isAuthenticated ? (
                 <Navigate to="/signin" replace />
+              ) : isOnboarded ? (
+                <Navigate to="/dashboard" replace />
+              ) : (
+                <Onboarding />
               )
             }
           />
@@ -174,18 +169,7 @@ function App() {
             }
           />
 
-          <Route
-            path="/how-it-works"
-            element={
-              <ProtectedRoute
-                isAuthenticated={isAuthenticated}
-                walletConnected={walletConnected}
-                loading={combinedLoading}
-              >
-                <HowItWorks />
-              </ProtectedRoute>
-            }
-          />
+
 
           <Route
             path="/liveness"

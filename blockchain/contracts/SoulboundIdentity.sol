@@ -77,9 +77,9 @@ contract SoulboundIdentity is ERC721, Ownable {
 
     /**
      * @dev Required override for tokenURI if using dynamic or IPFS-based metadata.
-     * For a hackathon, this can be extended to point to an identity profile.
+     * TODO: Update to actual IPFS or API metadata endpoint for production.
      */
     function _baseURI() internal pure override returns (string memory) {
-        return "https://api.aamba.io/identity/";
+        return "https://api.pancred.io/identity/";
     }
 }

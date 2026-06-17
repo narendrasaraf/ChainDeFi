@@ -13,7 +13,11 @@ interface ITrustScoreRegistry {
 contract LoanAgreement is ReentrancyGuard {
 
     // ── Constants & Enums ──────────────────────────────────────────────────────
+    /// @notice TESTNET ONLY: 1 minute interval for rapid testing.
+    ///         Change to `30 days` (2_592_000 seconds) before mainnet deployment.
     uint256 public constant REPAYMENT_INTERVAL = 1 minutes;
+    /// @notice TESTNET ONLY: 30 second grace period for rapid testing.
+    ///         Change to `7 days` (604_800 seconds) before mainnet deployment.
     uint256 public constant GRACE_PERIOD       = 30 seconds;
     uint256 public constant PENALTY_POINTS     = 50;
 
@@ -35,6 +39,10 @@ contract LoanAgreement is ReentrancyGuard {
     uint256 public immutable durationInMonths;
     uint256 public immutable monthlyPayment;
     uint256 public immutable insuranceFeePerInstallment;
+    
+    // Immutables for dynamic math and dust handling
+    uint256 public immutable startTime;
+    uint256 public immutable totalInsuranceFee;
 
     // ── Mutable State ──────────────────────────────────────────────────────────
     uint256 public paymentsMade;
@@ -111,8 +119,10 @@ contract LoanAgreement is ReentrancyGuard {
         durationInMonths  = _durationInMonths;
         monthlyPayment    = _totalRepayment / _durationInMonths;
         insuranceFeePerInstallment = _insuranceFee / _durationInMonths;
-
-        nextDueTimestamp = block.timestamp + REPAYMENT_INTERVAL;
+        
+        startTime         = block.timestamp;
+        totalInsuranceFee = _insuranceFee;
+        nextDueTimestamp  = block.timestamp + REPAYMENT_INTERVAL;
 
         if (loanMode == LoanMode.ETH) {
             // Forward ETH principal to borrower
@@ -144,28 +154,59 @@ contract LoanAgreement is ReentrancyGuard {
         require(loanMode == LoanMode.ERC20, "Autopay not supported for ETH loans");
         require(msg.sender == borrower || msg.sender == automationService || msg.sender == lender, "Not authorized");
         
-        _checkAndAdvanceState();
-        if (defaulted) return;
+        require(!isPaused, "Loan is paused");
+        require(!completed, "Loan already completed");
 
-        uint256 insuranceCut = insuranceFeePerInstallment;
-        uint256 lenderAmount = monthlyPayment - insuranceCut;
+        // Sync missed payments count
+        uint256 currentMissed = getMissedPayments();
+        missedPayments = currentMissed;
 
-        // ERC20 mode
-        bool transferOk = _tryTransferFrom(borrower, lender, lenderAmount);
-        if (transferOk && insuranceCut > 0) {
-            _tryTransferFrom(borrower, treasury, insuranceCut);
+        if (missedPayments > 3) {
+            defaulted = true;
+            emit LoanDefaulted(borrower, lender, block.timestamp);
+            return;
         }
 
-        _finalizeRepayment(transferOk, lenderAmount, insuranceCut);
+        uint256 remainingPayments = durationInMonths - paymentsMade;
+        require(remainingPayments > 0, "All payments already made");
+
+        // Dust handling: on final payment, pay exact remaining totalRepayment
+        uint256 currentInstallment = (remainingPayments == 1)
+            ? (totalRepayment - paymentsMade * monthlyPayment)
+            : monthlyPayment;
+
+        uint256 currentInsurance = (remainingPayments == 1)
+            ? (totalInsuranceFee - paymentsMade * insuranceFeePerInstallment)
+            : insuranceFeePerInstallment;
+
+        uint256 lenderAmount = currentInstallment - currentInsurance;
+
+        // ERC20 mode transfer
+        bool transferOk = _tryTransferFrom(borrower, lender, lenderAmount);
+        if (transferOk && currentInsurance > 0) {
+            bool insuranceOk = _tryTransferFrom(borrower, treasury, currentInsurance);
+            if (!insuranceOk) {
+                transferOk = false;
+            }
+        }
+
+        _finalizeRepayment(transferOk, currentInstallment, lenderAmount, currentInsurance);
     }
 
     function repayETH() external payable nonReentrant {
         require(loanMode == LoanMode.ETH, "Use repayInstallment for ERC20 loans");
         require(msg.sender == borrower || msg.sender == lender, "Not authorized");
         
-        _checkAndAdvanceState();
-        if (defaulted) {
-            // Refund accidentally sent ETH if loan defaulted during this call (from overdue)
+        require(!isPaused, "Loan is paused");
+        require(!completed, "Loan already completed");
+        
+        uint256 currentMissed = getMissedPayments();
+        missedPayments = currentMissed;
+
+        if (missedPayments > 3) {
+            defaulted = true;
+            emit LoanDefaulted(borrower, lender, block.timestamp);
+            // Refund ETH
             if (msg.value > 0) {
                 (bool refundOk, ) = payable(msg.sender).call{value: msg.value}("");
                 require(refundOk, "Refund failed");
@@ -173,10 +214,20 @@ contract LoanAgreement is ReentrancyGuard {
             return;
         }
 
-        require(msg.value >= monthlyPayment, "Insufficient ETH sent");
+        uint256 remainingPayments = durationInMonths - paymentsMade;
+        require(remainingPayments > 0, "All payments already made");
 
-        uint256 insuranceCut = insuranceFeePerInstallment;
-        uint256 lenderAmount = monthlyPayment - insuranceCut;
+        uint256 currentInstallment = (remainingPayments == 1)
+            ? (totalRepayment - paymentsMade * monthlyPayment)
+            : monthlyPayment;
+
+        require(msg.value >= currentInstallment, "Insufficient ETH sent");
+
+        uint256 currentInsurance = (remainingPayments == 1)
+            ? (totalInsuranceFee - paymentsMade * insuranceFeePerInstallment)
+            : insuranceFeePerInstallment;
+
+        uint256 lenderAmount = currentInstallment - currentInsurance;
 
         bool transferOk = true;
         
@@ -185,15 +236,15 @@ contract LoanAgreement is ReentrancyGuard {
         if (!lenderOk) transferOk = false;
         
         // Transfer ETH to treasury
-        if (insuranceCut > 0 && transferOk) {
-            (bool treasuryOk, ) = payable(treasury).call{value: insuranceCut}("");
+        if (currentInsurance > 0 && transferOk) {
+            (bool treasuryOk, ) = payable(treasury).call{value: currentInsurance}("");
             if (!treasuryOk) transferOk = false;
         }
         
-        // Refund ETH appropriately
         if (transferOk) {
-            if (msg.value > monthlyPayment) {
-                (bool refundOk, ) = payable(msg.sender).call{value: msg.value - monthlyPayment}("");
+            // Refund excess sent ETH
+            if (msg.value > currentInstallment) {
+                (bool refundOk, ) = payable(msg.sender).call{value: msg.value - currentInstallment}("");
                 require(refundOk, "Refund failed");
             }
         } else {
@@ -202,38 +253,13 @@ contract LoanAgreement is ReentrancyGuard {
             require(refundOk, "Refund failed");
         }
 
-        _finalizeRepayment(transferOk, lenderAmount, insuranceCut);
+        _finalizeRepayment(transferOk, currentInstallment, lenderAmount, currentInsurance);
     }
 
-    function _checkAndAdvanceState() internal {
-        require(!isPaused, "Loan is paused");
-        require(!completed, "Loan already completed");
-        require(!defaulted, "Loan is defaulted");
-        require(paymentsMade < durationInMonths, "All payments already made");
-        require(block.timestamp >= nextDueTimestamp, "Not due yet");
-
-        // Detect overdue cycles
-        uint256 overdueBy = block.timestamp - nextDueTimestamp;
-        if (overdueBy > GRACE_PERIOD) {
-            uint256 lateCycles = (overdueBy - GRACE_PERIOD) / REPAYMENT_INTERVAL;
-            if (lateCycles > 0) {
-                missedPayments += lateCycles;
-                emit InstallmentMissed(borrower, lateCycles, false, block.timestamp);
-            }
-        }
-
-        if (missedPayments > 3) {
-            defaulted = true;
-            emit LoanDefaulted(borrower, lender, block.timestamp);
-            return; // don't advance timestamp if defaulted
-        }
-
-        // Advance timestamp
-        nextDueTimestamp += REPAYMENT_INTERVAL;
-    }
-
-    function _finalizeRepayment(bool transferOk, uint256 lenderAmount, uint256 insuranceCut) internal {
+    function _finalizeRepayment(bool transferOk, uint256 currentInstallment, uint256 lenderAmount, uint256 insuranceCut) internal {
         if (!transferOk) {
+            // Repayment failed. Trigger penalization and increment missed counter.
+            try trustRegistry.penalize(borrower, PENALTY_POINTS) {} catch {}
             missedPayments++;
             emit InstallmentMissed(borrower, 1, true, block.timestamp);
             
@@ -241,14 +267,14 @@ contract LoanAgreement is ReentrancyGuard {
                 defaulted = true;
                 emit LoanDefaulted(borrower, lender, block.timestamp);
             }
-
-            // On-chain trust penalty 
-            try trustRegistry.penalize(borrower, PENALTY_POINTS) {} catch {}
             return;
         }
 
         paymentsMade++;
-        emit InstallmentPaid(borrower, paymentsMade, monthlyPayment, lenderAmount, insuranceCut, block.timestamp);
+        // Recalculate dynamic missed payments
+        missedPayments = getMissedPayments();
+        nextDueTimestamp = startTime + (paymentsMade + 1) * REPAYMENT_INTERVAL; // maintain for legacy support
+        emit InstallmentPaid(borrower, paymentsMade, currentInstallment, lenderAmount, insuranceCut, block.timestamp);
 
         if (paymentsMade == durationInMonths) {
             completed = true;
@@ -278,13 +304,21 @@ contract LoanAgreement is ReentrancyGuard {
         return monthlyPayment;
     }
 
-    function getMissedPayments() external view returns (uint256) {
-        return missedPayments;
+    function getMissedPayments() public view returns (uint256) {
+        uint256 graceExpiry = REPAYMENT_INTERVAL + GRACE_PERIOD;
+        if (block.timestamp <= startTime + graceExpiry) {
+            return 0;
+        }
+        uint256 expected = (block.timestamp - startTime - GRACE_PERIOD) / REPAYMENT_INTERVAL;
+        if (expected > durationInMonths) {
+            expected = durationInMonths;
+        }
+        return expected > paymentsMade ? expected - paymentsMade : 0;
     }
 
     function getLoanStatus() external view returns (LoanStatus) {
         if (completed) return LoanStatus.Completed;
-        if (defaulted || missedPayments > 3) return LoanStatus.Defaulted;
+        if (defaulted || getMissedPayments() > 3) return LoanStatus.Defaulted;
         return LoanStatus.Active;
     }
 
@@ -312,7 +346,7 @@ contract LoanAgreement is ReentrancyGuard {
             monthlyPayment,
             durationInMonths - paymentsMade,
             completed,
-            missedPayments,
+            getMissedPayments(),
             !completed && block.timestamp > nextDueTimestamp + GRACE_PERIOD,
             loanMode == LoanMode.ERC20 ? IERC20(token).allowance(borrower, address(this)) : 0
         );

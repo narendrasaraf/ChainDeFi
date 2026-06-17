@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { FaceLivenessDetector } from '@aws-amplify/ui-react-liveness';
 import '@aws-amplify/ui-react/styles.css';
+import { logger } from '../utils/logger';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
@@ -11,28 +12,13 @@ function getToken() {
 // ─── Status badge ─────────────────────────────────────────────────────────────
 function RiskBadge({ riskLevel }) {
     const config = {
-        Live: { bg: '#F0FDF4', border: '#BBF7D0', text: '#16A34A', icon: '✅' },
-        Suspicious: { bg: '#FFFBEB', border: '#FDE68A', text: '#D97706', icon: '⚠️' },
-        Fake: { bg: '#FEF2F2', border: '#FECACA', text: '#DC2626', icon: '❌' },
+        Live: { className: 'bg-[var(--card-green-bg)] border-[var(--card-green-border)] text-success', icon: '✅' },
+        Suspicious: { className: 'bg-[var(--card-amber-bg)] border-[var(--card-amber-border)] text-warning', icon: '⚠️' },
+        Fake: { className: 'bg-[var(--card-red-bg)] border-[var(--card-red-border)] text-danger', icon: '❌' },
     };
     const c = config[riskLevel] || config.Fake;
     return (
-        <span
-            style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '6px 16px',
-                borderRadius: '12px',
-                background: c.bg,
-                border: `1px solid ${c.border}`,
-                color: c.text,
-                fontWeight: 700,
-                fontSize: '0.8rem',
-                letterSpacing: '0.02em',
-                textTransform: 'uppercase',
-            }}
-        >
+        <span className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-xl border font-bold text-xs tracking-wider uppercase ${c.className}`}>
             {c.icon} {riskLevel}
         </span>
     );
@@ -43,30 +29,26 @@ function ScoreRing({ score }) {
     const radius = 54;
     const circ = 2 * Math.PI * radius;
     const offset = circ - (score / 100) * circ;
-    const color = score >= 70 ? '#16A34A' : score >= 30 ? '#D97706' : '#DC2626';
+    const color = score >= 70 ? 'var(--success)' : score >= 30 ? 'var(--warning)' : 'var(--danger)';
 
     return (
-        <div style={{ position: 'relative', width: 140, height: 140, margin: '0 auto' }}>
-            <svg width="140" height="140" style={{ transform: 'rotate(-90deg)' }}>
-                <circle cx="70" cy="70" r={radius} fill="none" stroke="#F1F5F9" strokeWidth="10" />
+        <div className="relative w-[140px] h-[140px] mx-auto">
+            <svg width="140" height="140" className="-rotate-90">
+                <circle cx="70" cy="70" r={radius} fill="none" stroke="var(--border)" strokeWidth="10" />
                 <circle
-                    cx="70" cy="70" r={radius}
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="10"
-                    strokeDasharray={circ}
-                    strokeDashoffset={offset}
-                    strokeLinecap="round"
-                    style={{ transition: 'stroke-dashoffset 1s ease' }}
+                     cx="70" cy="70" r={radius}
+                     fill="none"
+                     stroke={color}
+                     strokeWidth="10"
+                     strokeDasharray={circ}
+                     strokeDashoffset={offset}
+                     strokeLinecap="round"
+                     className="transition-[stroke-dashoffset] duration-1000 ease-out"
                 />
             </svg>
-            <div style={{
-                position: 'absolute', inset: 0,
-                display: 'flex', flexDirection: 'column',
-                alignItems: 'center', justifyContent: 'center',
-            }}>
-                <span style={{ fontSize: '2rem', fontWeight: 800, color: '#0F172A', letterSpacing: '-0.05em' }}>{Math.round(score)}</span>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94A3B8', letterSpacing: '0.05em' }}>CONFIDENCE</span>
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-3xl font-extrabold text-text-primary tracking-tighter">{Math.round(score)}</span>
+                <span className="text-[10px] font-bold text-text-secondary tracking-widest">CONFIDENCE</span>
             </div>
         </div>
     );
@@ -82,7 +64,7 @@ export default function LivenessVerification() {
     // ── 1. Create session on mount ──────────────────────────────────────────────
     useEffect(() => {
         startSession();
-    }, []);
+    }, [startSession]);
 
     const startSession = useCallback(async () => {
         setPhase('loading');
@@ -129,98 +111,25 @@ export default function LivenessVerification() {
     }, [sessionId]);
 
     const handleError = useCallback((err) => {
-        console.error('[Liveness] AWS detector error:', err);
+        logger.error('AWS detector error', err);
         setErrMsg(err?.message || 'Camera / network error during liveness check');
         setPhase('error');
     }, []);
 
-    // ─── UI ──────────────────────────────────────────────────────────────────────
-    const styles = {
-        page: {
-            minHeight: '100vh',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '2rem',
-            fontFamily: "inherit",
-            backgroundColor: '#FFFFFF',
-        },
-        card: {
-            width: '100%',
-            maxWidth: 520,
-            background: '#F8FAFC',
-            border: '1px solid #E2E8F0',
-            borderRadius: 24,
-            padding: '3rem',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
-        },
-        heading: {
-            fontSize: '1.8rem',
-            fontWeight: 800,
-            color: '#0F172A',
-            margin: '0 0 0.5rem',
-            textAlign: 'center',
-            letterSpacing: '-0.02em',
-        },
-        sub: {
-            fontSize: '1rem',
-            color: '#64748B',
-            textAlign: 'center',
-            marginBottom: '2.5rem',
-        },
-        spinner: {
-            width: 48,
-            height: 48,
-            border: '4px solid #EFF6FF',
-            borderTop: '4px solid #2563EB',
-            borderRadius: '50%',
-            animation: 'spin 0.8s linear infinite',
-            margin: '2rem auto',
-        },
-        btn: {
-            display: 'block',
-            width: '100%',
-            padding: '1rem',
-            marginTop: '2rem',
-            border: 'none',
-            borderRadius: 12,
-            backgroundColor: '#2563EB',
-            color: 'white',
-            fontWeight: 700,
-            fontSize: '1rem',
-            cursor: 'pointer',
-            transition: 'all 0.2s',
-            boxShadow: '0 4px 6px -1px rgba(37, 99, 235, 0.2)',
-        },
-        tokenBox: {
-            marginTop: '1.5rem',
-            background: '#F1F5F9',
-            border: '1px solid #E2E8F0',
-            borderRadius: 12,
-            padding: '1rem',
-            wordBreak: 'break-all',
-            fontSize: '0.75rem',
-            color: '#475569',
-            fontFamily: 'monospace',
-        },
-    };
-
     const LoadingSpinner = () => (
         <>
-            <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-            <div style={styles.spinner} />
-            <p style={{ textAlign: 'center', fontSize: '0.95rem', color: '#64748B', fontWeight: 500 }}>
+            <div className="w-12 h-12 border-4 border-border border-t-brand-accent rounded-full animate-spin mx-auto my-8" />
+            <p className="text-center text-sm text-text-secondary font-medium animate-pulse">
                 {phase === 'loading' ? 'Verifying biometric markers…' : 'Initialising secure session…'}
             </p>
         </>
     );
 
     return (
-        <div style={styles.page}>
-            <div style={styles.card}>
-                <h1 style={styles.heading}>🔬 Liveness Verification</h1>
-                <p style={styles.sub}>Prove you're a real person using your camera</p>
+        <div className="min-h-[80vh] flex flex-col items-center justify-center px-4 py-8 bg-bg-primary text-text-primary">
+            <div className="w-full max-w-[520px] bg-card-bg border border-border rounded-3xl p-8 md:p-12 shadow-premium">
+                <h1 className="text-2xl md:text-3xl font-extrabold text-text-primary mb-2 text-center tracking-tight">🔬 Liveness Verification</h1>
+                <p className="text-sm text-text-secondary text-center mb-8">Prove you're a real person using your camera</p>
 
                 {/* ── Loading ── */}
                 {(phase === 'idle' || phase === 'loading') && <LoadingSpinner />}
@@ -240,22 +149,22 @@ export default function LivenessVerification() {
                 {phase === 'verified' && result && (
                     <>
                         <ScoreRing score={result.confidenceScore} />
-                        <div style={{ textAlign: 'center', marginTop: '1.25rem' }}>
+                        <div className="text-center mt-6">
                             <RiskBadge riskLevel={result.riskLevel} />
-                            <p style={{ fontWeight: 700, fontSize: '1.1rem', marginTop: '0.75rem' }}>
+                            <p className="font-bold text-lg mt-3">
                                 Identity Confirmed
                             </p>
-                            <p style={{ fontSize: '0.82rem', marginTop: '0.25rem' }}>
-                                Confidence: <strong >{result.confidenceScore.toFixed(1)}%</strong>
+                            <p className="text-xs text-text-secondary mt-1">
+                                Confidence: <strong>{result.confidenceScore.toFixed(1)}%</strong>
                             </p>
                         </div>
                         {result.token && (
-                            <div style={styles.tokenBox}>
-                                <div style={{ marginBottom: 4, fontSize: '0.68rem' }}>LIVENESS TOKEN</div>
+                            <div className="mt-6 bg-card-bg border border-border rounded-xl p-4 break-all text-xs text-text-secondary font-mono">
+                                <div className="mb-1 text-[10px] font-bold tracking-wider text-text-secondary uppercase">LIVENESS TOKEN</div>
                                 {result.token}
                             </div>
                         )}
-                        <button style={styles.btn} onClick={startSession}>Run Again</button>
+                        <button className="btn-primary w-full mt-8" onClick={startSession}>Run Again</button>
                     </>
                 )}
 
@@ -263,29 +172,30 @@ export default function LivenessVerification() {
                 {phase === 'failed' && result && (
                     <>
                         <ScoreRing score={result.confidenceScore} />
-                        <div style={{ textAlign: 'center', marginTop: '1.25rem' }}>
+                        <div className="text-center mt-6">
                             <RiskBadge riskLevel={result.riskLevel} />
-                            <p style={{ color: result.riskLevel === 'Suspicious' ? '#facc15' : '#f87171', fontWeight: 700, fontSize: '1.1rem', marginTop: '0.75rem' }}>
+                            <p className={`font-bold text-lg mt-3 ${result.riskLevel === 'Suspicious' ? 'text-warning' : 'text-danger'}`}>
                                 {result.riskLevel === 'Suspicious' ? 'Verification Inconclusive' : 'Liveness Check Failed'}
                             </p>
-                            <p style={{ fontSize: '0.82rem', marginTop: '0.25rem' }}>
-                                Score: <strong >{result.confidenceScore.toFixed(1)}%</strong>
+                            <p className="text-xs text-text-secondary mt-1">
+                                Score: <strong>{result.confidenceScore.toFixed(1)}%</strong>
                             </p>
                         </div>
-                        <button style={styles.btn} onClick={startSession}>Try Again</button>
+                        <button className="btn-primary w-full mt-8" onClick={startSession}>Try Again</button>
                     </>
                 )}
 
                 {/* ── Error ── */}
                 {phase === 'error' && (
                     <>
-                        <p style={{ textAlign: 'center', fontWeight: 600, marginTop: '1rem' }}>
+                        <p className="text-center font-semibold text-danger my-4">
                             ❌ {errMsg || 'Something went wrong'}
                         </p>
-                        <button style={styles.btn} onClick={startSession}>Retry</button>
+                        <button className="btn-primary w-full mt-4" onClick={startSession}>Retry</button>
                     </>
                 )}
             </div>
         </div>
     );
 }
+

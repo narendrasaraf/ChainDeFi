@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth, api } from '../context/AuthContext';
 import { ethers } from 'ethers';
-import { useAccount, useConfig, useWalletClient } from 'wagmi';
+import { useAccount, useWalletClient } from 'wagmi';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { FiLoader, FiTrendingUp, FiCheckCircle, FiInfo, FiSearch, FiGlobe, FiCalendar, FiDollarSign, FiShield, FiAlertCircle, FiClock, FiZap } from 'react-icons/fi';
+import { logger } from '../utils/logger';
 
 
 import addresses from '../contracts/addresses.json';
@@ -25,15 +26,21 @@ import TransactionAccordion from '../components/TransactionAccordion';
 const LenderDashboard = () => {
     const { userProfile, token } = useAuth();
     const { address: walletAddress, isConnected, chainId } = useAccount();
-    const config = useConfig();
     const { data: walletClient } = useWalletClient();
     const navigate = useNavigate();
+
+    const isMounted = useRef(true);
+    useEffect(() => {
+        isMounted.current = true;
+        return () => { isMounted.current = false; };
+    }, []);
+
+    const hasMismatch = !!(userProfile?.walletAddress && walletAddress &&
+        userProfile.walletAddress.toLowerCase() !== walletAddress.toLowerCase());
 
     const [loans, setLoans] = useState([]);
     const [loading, setLoading] = useState(true);
     const [actionLoading, setActionLoading] = useState(null);
-    const [onChainLoans, setOnChainLoans] = useState({ created: [], funded: [] });
-    const [onChainLoading, setOnChainLoading] = useState(false);
 
     // Factory lender agreements
     const [lenderAgreements, setLenderAgreements] = useState([]);
@@ -50,22 +57,121 @@ const LenderDashboard = () => {
     const [upcomingPayments, setUpcomingPayments] = useState([]);
     const [upcomingLoading, setUpcomingLoading] = useState(false);
 
-    // --- LENDER ADS (AUTO-MATCHING) ---
-    const [myAds, setMyAds] = useState([]);
-    const [adsLoading, setAdsLoading] = useState(false);
-    const [postingAd, setPostingAd] = useState(false);
 
-    // Ad Form State
-    const [adAmount, setAdAmount] = useState('');
-    const [adMinInterest, setAdMinInterest] = useState('');
-    const [adMaxDuration, setAdMaxDuration] = useState('');
-    const [adLoanMode, setAdLoanMode] = useState(1); // Default to ERC20/tUSDT
+    const verifyIdentity = useCallback(async () => {
+        if (!walletAddress) {
+            setIdentityChecking(false);
+            return;
+        }
+        setIdentityChecking(true);
+        try {
+            const provider = walletClient
+                ? new ethers.BrowserProvider(walletClient.transport)
+                : null;
+            const hasNFT = await checkIdentityOwnership(walletAddress, provider);
+            setHasIdentity(hasNFT);
+        } catch (err) {
+            logger.error('verifyIdentity error', err);
+            setHasIdentity(false);
+        } finally {
+            setIdentityChecking(false);
+        }
+    }, [walletAddress, walletClient]);
 
+    const fetchLoans = useCallback(async () => {
+        setLoading(true);
+
+        logger.info("Starting marketplace sync", {
+            walletAddress,
+            chainId,
+            network: chainId === 11155111 ? 'Sepolia' : `Wrong network (chainId=${chainId})`,
+            loanFactory: addresses.loanFactory,
+            trustScore: addresses.trustScore
+        });
+
+        try {
+            let res;
+            try {
+                res = await api.get('/loans');
+                logger.info('Backend response', { status: res.status, count: res.data?.count ?? 0 });
+            } catch (backendErr) {
+                const isNetworkErr = !backendErr.response;
+                const specificMsg = isNetworkErr
+                    ? 'Backend offline — check VITE_API_URL and EC2 status'
+                    : `Backend error ${backendErr.response?.status}: ${backendErr.response?.data?.message || backendErr.message}`;
+                logger.error('Backend request failed', { message: specificMsg, error: backendErr });
+                toast.error(specificMsg);
+                return;
+            }
+
+            if (!res.data?.success) {
+                const msg = res.data?.message || 'Backend returned an unsuccessful response';
+                logger.error('Unsuccessful response body', res.data);
+                toast.error(msg);
+                return;
+            }
+
+            const loanData = res.data.data ?? [];
+
+            let hasRegistry = false;
+            let trustRegistry = null;
+
+            try {
+                const provider = getSharedProvider();
+                const blockNum = await Promise.race([
+                    provider.getBlockNumber(),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('RPC timeout')), 8000))
+                ]);
+                logger.info('RPC block num', { blockNum });
+
+                if (addresses.trustScore) {
+                    const code = await provider.getCode(addresses.trustScore).catch(() => '0x');
+                    hasRegistry = (code !== '0x' && code !== '0x0');
+                    logger.info('TrustScore code check', { hasRegistry });
+
+                    if (hasRegistry) {
+                        trustRegistry = new ethers.Contract(addresses.trustScore, trustScoreAbi, provider);
+                    }
+                } else {
+                    logger.warn('trustScore address not set in addresses.json — skipping on-chain enrichment');
+                }
+            } catch (rpcErr) {
+                logger.warn('On-chain enrichment skipped', { error: rpcErr.message });
+            }
+
+            const enhancedLoans = await Promise.all(
+                loanData.map(async (loan) => {
+                    try {
+                        if (hasRegistry && trustRegistry && loan.borrower?.walletAddress) {
+                            const onChainScore = await trustRegistry.getTrustScore(loan.borrower.walletAddress);
+                            return { ...loan, onChainTrustScore: Number(onChainScore) };
+                        }
+                    } catch (enrichErr) {
+                        logger.warn('Failed to fetch on-chain score for borrower', { borrower: loan.borrower?.walletAddress, error: enrichErr.message });
+                    }
+                    return { ...loan, onChainTrustScore: loan.borrower?.trustScore ?? 0 };
+                })
+            );
+
+            logger.info('Marketplace sync complete', { enhancedLoansCount: enhancedLoans.length });
+            if (isMounted.current) {
+                setLoans(enhancedLoans);
+            }
+
+        } catch (error) {
+            const specificMsg = error?.response?.data?.message
+                || error?.message
+                || 'Unknown sync error';
+            logger.error('Unhandled marketplace sync error', error);
+            toast.error(`Sync failed: ${specificMsg}`);
+        } finally {
+            setLoading(false);
+        }
+    }, [walletAddress, chainId]);
 
     useEffect(() => {
         fetchLoans();
         verifyIdentity();
-        fetchOnChainLoans();
 
         // Event listeners for real-time updates
         const provider = getSharedProvider();
@@ -73,7 +179,6 @@ const LenderDashboard = () => {
 
         const handleUpdate = () => {
             fetchLoans();
-            fetchOnChainLoans();
         };
 
         contract.on("LoanCreated", handleUpdate);
@@ -85,10 +190,10 @@ const LenderDashboard = () => {
             contract.off("LoanFunded", handleUpdate);
             contract.off("LoanRepaid", handleUpdate);
         };
-    }, [walletAddress]);
+    }, [walletAddress, fetchLoans, verifyIdentity]);
 
     // ─── Fetch factory funded agreements for this lender ───────────────────
-    const fetchLenderAgreements = async () => {
+    const fetchLenderAgreements = useCallback(async () => {
         if (!walletAddress || !addresses.loanFactory) return;
         setLenderAgreementsLoading(true);
         try {
@@ -98,7 +203,7 @@ const LenderDashboard = () => {
 
             const factory = new ethers.Contract(addresses.loanFactory, factoryAbi, provider);
             const addrs = await factory.getLenderAgreements(walletAddress);
-            console.log('[LenderDashboard] factory lender agreements:', addrs.length);
+            logger.info('factory lender agreements', { count: addrs.length });
 
             const details = await Promise.all(addrs.map(async (addr) => {
                 try {
@@ -121,93 +226,36 @@ const LenderDashboard = () => {
                         isOverdue: status._isOverdue,
                     };
                 } catch (e) {
-                    console.error('[LenderDashboard] Failed to read agreement:', addr, e);
+                    logger.error('Failed to read agreement', { address: addr, error: e });
                     return null;
                 }
             }));
             setLenderAgreements(details.filter(Boolean));
         } catch (err) {
-            console.error('[LenderDashboard] fetchLenderAgreements error:', err);
+            logger.error('fetchLenderAgreements error', err);
         } finally {
             setLenderAgreementsLoading(false);
         }
-    };
+    }, [walletAddress, walletClient]);
 
-    const fetchUpcomingPayments = async () => {
+    const fetchUpcomingPayments = useCallback(async () => {
         if (!token && !userProfile?.token) return;
         setUpcomingLoading(true);
         try {
             const res = await api.get('/loans/lender/upcoming-payments', {
-                params: { walletAddress } // Pass the currently active Wagmi wallet
+                params: { walletAddress }
             });
             if (res.data.success) {
                 setUpcomingPayments(res.data.data);
             }
         } catch (err) {
-            console.error('[LenderDashboard] fetchUpcomingPayments error:', err);
+            logger.error('fetchUpcomingPayments error', err);
         } finally {
             setUpcomingLoading(false);
         }
-    };
+    }, [walletAddress, token, userProfile]);
 
-    const fetchMyAds = async () => {
-        if (!token && !userProfile?.token) return;
-        setAdsLoading(true);
-        try {
-            const res = await api.get('/loans/lender/my-ads');
-            if (res.data.success) {
-                setMyAds(res.data.data);
-            }
-        } catch (err) {
-            console.error('[LenderDashboard] fetchMyAds error:', err);
-        } finally {
-            setAdsLoading(false);
-        }
-    };
-
-    const handlePostAd = async (e) => {
-        e.preventDefault();
-        if (!adAmount || !adMinInterest || !adMaxDuration) {
-            return toast.error("Please fill all fields");
-        }
-
-        setPostingAd(true);
-        const tid = toast.loading('Posting your lending offer to marketplace...');
-        try {
-            const res = await api.post('/loans/lender/ad', {
-                amountAvailable: Number(adAmount),
-                minInterestRate: Number(adMinInterest),
-                maxDuration: Number(adMaxDuration),
-                loanMode: Number(adLoanMode)
-            });
-            if (res.data.success) {
-                toast.success('Offer posted! Watch for automatic matches.', { id: tid });
-                setAdAmount('');
-                setAdMinInterest('');
-                setAdMaxDuration('');
-                fetchMyAds();
-            }
-        } catch (err) {
-            toast.error(err.response?.data?.message || "Failed to post offer", { id: tid });
-        } finally {
-            setPostingAd(false);
-        }
-    };
-
-    const handleDeleteAd = async (adId) => {
-        const tid = toast.loading('Deactivating offer...');
-        try {
-            const res = await api.delete(`/loans/lender/ad/${adId}`);
-            if (res.data.success) {
-                toast.success('Offer deactivated', { id: tid });
-                fetchMyAds();
-            }
-        } catch (err) {
-            toast.error("Failed to deactivate", { id: tid });
-        }
-    };
-
-    const fetchBalance = async () => {
+    const fetchBalance = useCallback(async () => {
         if (!walletAddress || !addresses.mockUSDT) return;
         try {
             const provider = walletClient
@@ -218,9 +266,9 @@ const LenderDashboard = () => {
             const decimals = await contract.decimals();
             setTUSDTBalance(Number(ethers.formatUnits(bal, decimals)).toFixed(2));
         } catch (error) {
-            console.error("[LenderDashboard] Failed to fetch tUSDT balance:", error);
+            logger.error("Failed to fetch tUSDT balance", error);
         }
-    };
+    }, [walletAddress, walletClient]);
 
     const handleClaimFaucet = async () => {
         if (!walletClient) {
@@ -254,7 +302,7 @@ const LenderDashboard = () => {
         } catch (err) {
             const msg = err?.reason || err?.message || 'Faucet mint failed';
             toast.error(msg.length > 80 ? 'Mint failed — check console' : msg, { id: tid });
-            console.error('[Faucet] mint error:', err);
+            logger.error('Faucet mint error', err);
         } finally {
             setClaimingFaucet(false);
         }
@@ -266,11 +314,11 @@ const LenderDashboard = () => {
             fetchLenderAgreements();
             fetchBalance();
             fetchUpcomingPayments();
-            fetchMyAds();
         }
-    }, [walletAddress, walletClient]);
+    }, [walletAddress, walletClient, fetchLenderAgreements, fetchBalance, fetchUpcomingPayments]);
 
     // Listen to Agreement Events (Lender View)
+    const agreementAddresses = lenderAgreements.map(a => a.address).join(',');
     useEffect(() => {
         if (!lenderAgreements.length || !walletClient) return;
         const provider = new ethers.BrowserProvider(walletClient.transport);
@@ -279,12 +327,12 @@ const LenderDashboard = () => {
         lenderAgreements.forEach(agr => {
             const contract = new ethers.Contract(agr.address, agreementAbi, provider);
 
-            const onPaid = (_, installmentNumber, amountPaid) => {
-                toast.success(`Installment #${installmentNumber} received!`);
+            const onPaid = () => {
+                toast.success(`Installment received!`);
                 fetchLenderAgreements();
             };
 
-            const onMissed = (_, cyclesMissed, paymentFailed) => {
+            const onMissed = () => {
                 toast.error(`Borrower missed an installment! Penalty triggered.`);
                 fetchLenderAgreements();
             };
@@ -300,188 +348,11 @@ const LenderDashboard = () => {
                 contract.off("InstallmentMissed", onMissed);
             });
         };
-    }, [lenderAgreements.map(a => a.address).join(','), walletClient]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [agreementAddresses, walletClient, fetchLenderAgreements]);
 
 
-
-    const fetchOnChainLoans = async () => {
-        if (!walletAddress) return;
-        setOnChainLoading(true);
-        try {
-            const provider = walletClient
-                ? new ethers.BrowserProvider(walletClient.transport)
-                : getSharedProvider();
-            const contract = new ethers.Contract(addresses.microfinance, microfinanceAbi, provider);
-
-            // Single call — getAllLoans(), filter client-side
-            let rawLoans = [];
-            try {
-                rawLoans = await contract.getAllLoans();
-                console.log("[LenderDashboard] getAllLoans() returned:", rawLoans.length, "loans");
-            } catch {
-                const count = await contract.loanCounter();
-                for (let i = 1; i <= Number(count); i++) {
-                    rawLoans.push(await contract.getLoanDetails(i));
-                }
-                console.log("[LenderDashboard] Fallback loop fetched:", rawLoans.length, "loans");
-            }
-
-            const allCreated = [];
-            const allFunded = [];
-
-            for (const loan of rawLoans) {
-                const formattedLoan = {
-                    id: Number(loan.id),
-                    borrower: loan.borrower,
-                    lender: loan.lender,
-                    amount: ethers.formatEther(loan.amount),
-                    interest: ethers.formatEther(loan.interest),
-                    duration: Number(loan.duration),
-                    funded: loan.funded,
-                    repaid: loan.repaid
-                };
-                if (loan.borrower.toLowerCase() === walletAddress.toLowerCase()) {
-                    allCreated.push(formattedLoan);
-                }
-                if (loan.lender.toLowerCase() !== ethers.ZeroAddress.toLowerCase() &&
-                    loan.lender.toLowerCase() === walletAddress.toLowerCase()) {
-                    allFunded.push(formattedLoan);
-                }
-            }
-
-            console.log("[LenderDashboard] My created loans:", allCreated.length);
-            console.log("[LenderDashboard] My funded loans:", allFunded.length);
-            setOnChainLoans({ created: allCreated, funded: allFunded });
-        } catch (error) {
-            console.error("[LenderDashboard] Error fetching on-chain loans:", error);
-        } finally {
-            setOnChainLoading(false);
-        }
-    };
-
-    const verifyIdentity = async () => {
-        if (!walletAddress) {
-            setIdentityChecking(false);
-            return;
-        }
-        setIdentityChecking(true);
-        try {
-            const provider = walletClient
-                ? new ethers.BrowserProvider(walletClient.transport)
-                : null;
-            const hasNFT = await checkIdentityOwnership(walletAddress, provider);
-            setHasIdentity(hasNFT);
-            // Removed fragile auto-redirect: if RPC fails, we just show the unverified warning
-        } catch (err) {
-            console.error('[LenderDashboard] verifyIdentity error:', err);
-            setHasIdentity(false);
-        } finally {
-            setIdentityChecking(false);
-        }
-    };
-
-    const fetchLoans = async () => {
-        setLoading(true);
-
-        // ── Structured diagnostics ─────────────────────────────────────────
-        console.group('[Sync Protocol] Starting marketplace sync...');
-        console.log(' Wallet address :', walletAddress || '(not connected)');
-        console.log(' Chain ID :', chainId || '(unknown)');
-        console.log(' Network :', chainId === 11155111 ? 'Sepolia ✅' : `Wrong network ⚠️ (chainId=${chainId})`);
-        console.log(' Factory addr :', addresses.loanFactory || '(not set)');
-        console.log(' TrustScore addr:', addresses.trustScore || '(not set)');
-
-        try {
-            // 1. Fetch pending loans from backend ─────────────────────────
-            let res;
-            try {
-                res = await api.get('/loans');
-                console.log(' Backend status :', res.status);
-                console.log(' Loans count :', res.data?.count ?? 0);
-            } catch (backendErr) {
-                const isNetworkErr = !backendErr.response;
-                const specificMsg = isNetworkErr
-                    ? 'Backend offline — check VITE_API_URL and EC2 status'
-                    : `Backend error ${backendErr.response?.status}: ${backendErr.response?.data?.message || backendErr.message}`;
-                console.error(' [Sync] Backend request failed:', specificMsg, backendErr);
-                toast.error(specificMsg);
-                return;
-            }
-
-            if (!res.data?.success) {
-                const msg = res.data?.message || 'Backend returned an unsuccessful response';
-                console.error(' [Sync] Unsuccessful response body:', res.data);
-                toast.error(msg);
-                return;
-            }
-
-            const loanData = res.data.data ?? [];
-
-            // 2. Safe: Try to enrich with on-chain trust score ────────────
-            // Wrapped entirely so any RPC failure never kills the sync.
-            let hasRegistry = false;
-            let trustRegistry = null;
-
-            try {
-                const provider = getSharedProvider();
-                const blockNum = await Promise.race([
-                    provider.getBlockNumber(),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('RPC timeout')), 8000))
-                ]);
-                console.log(' RPC block num :', blockNum);
-
-                if (addresses.trustScore) {
-                    const code = await provider.getCode(addresses.trustScore).catch(() => '0x');
-                    hasRegistry = (code !== '0x' && code !== '0x0');
-                    console.log(' TrustScore code:', hasRegistry ? 'deployed ✅' : 'not deployed / empty ⚠️');
-
-                    if (hasRegistry) {
-                        trustRegistry = new ethers.Contract(addresses.trustScore, trustScoreAbi, provider);
-                    }
-                } else {
-                    console.warn(' [Sync] trustScore address not set in addresses.json — skipping on-chain enrichment');
-                }
-            } catch (rpcErr) {
-                console.warn(' [Sync] On-chain enrichment skipped (RPC issue):', rpcErr.message);
-                // Non-fatal — continue with off-chain trust scores from DB
-            }
-
-            // 3. Enrich each loan (never throw) ───────────────────────────
-            const enhancedLoans = await Promise.all(
-                loanData.map(async (loan) => {
-                    try {
-                        if (hasRegistry && trustRegistry && loan.borrower?.walletAddress) {
-                            const onChainScore = await trustRegistry.getTrustScore(loan.borrower.walletAddress);
-                            return { ...loan, onChainTrustScore: Number(onChainScore) };
-                        }
-                    } catch (enrichErr) {
-                        console.warn(' [Sync] Failed to fetch on-chain score for', loan.borrower?.walletAddress, enrichErr.message);
-                    }
-                    // Fall back to off-chain score stored in MongoDB
-                    return { ...loan, onChainTrustScore: loan.borrower?.trustScore ?? 0 };
-                })
-            );
-
-            console.log(' Enhanced loans :', enhancedLoans.length);
-            console.groupEnd();
-
-            setLoans(enhancedLoans); // empty array is valid — no error toast
-
-        } catch (error) {
-            // Catch-all: should rarely hit here now since each layer has its own guard
-            const specificMsg = error?.response?.data?.message
-                || error?.message
-                || 'Unknown sync error';
-            console.error('[Sync Protocol] Unhandled error:', specificMsg, error);
-            console.groupEnd();
-            toast.error(`Sync failed: ${specificMsg}`);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-
-    const handleFundLoan = async (loanId, smartContractId, borrowerWallet, amount, interestRate, durationMonths) => {
+    const handleFundLoan = async (loanId, smartContractId, borrowerWallet, amount) => {
         if (!isConnected) return toast.error("Please connect wallet");
 
         const tid = toast.loading('Initiating protocol deployment...');
@@ -542,12 +413,11 @@ const LenderDashboard = () => {
                     <div className="flex flex-col items-end">
                         <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">tUSDT Balance</span>
                         <div className="flex items-center gap-2">
-                            <span className="px-3 py-1.5 rounded-lg text-xs font-semibold" style={{ backgroundColor: '#F0FDF4', color: '#16A34A', border: '1px solid #BBF7D0' }}>{tUSDTBalance} tUSDT</span>
+                            <span className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--card-green-bg)] text-success border border-[var(--card-green-border)]">{tUSDTBalance} tUSDT</span>
                             <button
                                 onClick={handleClaimFaucet}
                                 disabled={claimingFaucet}
-                                className="text-xs font-semibold px-3 py-1.5 rounded-lg transition-all disabled:opacity-50"
-                                style={{ backgroundColor: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE' }}
+                                className="text-xs font-semibold px-3 py-1.5 rounded-lg transition-all disabled:opacity-50 bg-[var(--card-blue-bg)] text-brand-accent border border-[var(--card-blue-border)] hover:opacity-90"
                             >
                                 {claimingFaucet ? 'Claiming...' : 'Claim 1000 tUSDT'}
                             </button>
@@ -566,33 +436,33 @@ const LenderDashboard = () => {
             {/* ── Identity Status Pill Bar ── */}
             <div className="flex flex-wrap items-center gap-3">
                 {identityChecking ? (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg" style={{ border: '1px solid #E2E8F0' }}>
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border">
                         <FiLoader size={12} className="text-text-secondary animate-spin" />
                         <span className="text-xs font-medium text-text-secondary">Verifying Identity...</span>
                     </div>
                 ) : hasIdentity ? (
                     <>
                         <a href={`https://sepolia.etherscan.io/token/${addresses.identity}?a=${walletAddress}`} target="_blank" rel="noopener noreferrer"
-                            className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all hover:opacity-80" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                            <FiCheckCircle size={12} style={{ color: '#16A34A' }} />
-                            <span className="text-xs font-semibold" style={{ color: '#16A34A' }}>Verified SBT</span>
+                            className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all hover:opacity-80 bg-[var(--card-green-bg)] border border-[var(--card-green-border)]">
+                            <FiCheckCircle size={12} className="text-success" />
+                            <span className="text-xs font-semibold text-success">Verified SBT</span>
                         </a>
                         <a href={`https://sepolia.etherscan.io/address/${walletAddress}`} target="_blank" rel="noopener noreferrer"
-                            className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all hover:opacity-80" style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
-                            <FiShield size={12} style={{ color: '#2563EB' }} />
-                            <span className="text-xs font-semibold" style={{ color: '#2563EB' }}>Authorized</span>
+                            className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all hover:opacity-80 bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)]">
+                            <FiShield size={12} className="text-brand-accent" />
+                            <span className="text-xs font-semibold text-brand-accent">Authorized</span>
                         </a>
                     </>
                 ) : (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA' }}>
-                        <FiAlertCircle size={12} style={{ color: '#DC2626' }} />
-                        <span className="text-xs font-semibold" style={{ color: '#DC2626' }}>Identity Not Verified</span>
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--card-red-bg)] border border-[var(--card-red-border)]">
+                        <FiAlertCircle size={12} className="text-danger" />
+                        <span className="text-xs font-semibold text-danger">Identity Not Verified</span>
                     </div>
                 )}
                 {chainId && (
-                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg" style={{ border: '1px solid #E2E8F0' }}>
-                        <div className={`w-1.5 h-1.5 rounded-full ${chainId === 11155111 ? 'animate-pulse' : ''}`} style={{ backgroundColor: chainId === 11155111 ? '#16A34A' : '#DC2626' }} />
-                        <span className="text-xs font-semibold" style={{ color: chainId === 11155111 ? '#16A34A' : '#DC2626' }}>{chainId === 11155111 ? 'Sepolia' : 'Wrong Network'}</span>
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border">
+                        <div className={`w-1.5 h-1.5 rounded-full ${chainId === 11155111 ? 'animate-pulse' : ''} ${chainId === 11155111 ? 'bg-success' : 'bg-danger'}`} />
+                        <span className={`text-xs font-semibold ${chainId === 11155111 ? 'text-success' : 'text-danger'}`}>{chainId === 11155111 ? 'Sepolia' : 'Wrong Network'}</span>
                     </div>
                 )}
             </div>
@@ -608,50 +478,50 @@ const LenderDashboard = () => {
                     <div className="w-20 h-20 rounded-[2.5rem] flex items-center justify-center mx-auto text-text-primary">
                         <FiInfo size={40} />
                     </div>
-                    <p className="text-text-secondary0 font-bold italic text-lg">Market is synchronized. No active requests.</p>
+                    <p className="text-text-secondary font-bold italic text-lg">Market is synchronized. No active requests.</p>
                 </div>
             ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     {loans.map((loan) => (
-                        <div key={loan._id} className="premium-card !p-6 flex flex-col justify-between" style={{ borderLeft: '4px solid #16A34A' }}>
+                        <div key={loan._id} className="premium-card !p-6 flex flex-col justify-between border-l-4 border-success">
                             <div>
                                 <div className="flex justify-between items-start mb-5">
                                     <div>
                                         <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">Capital Required</p>
                                         <p className="text-2xl md:text-3xl font-bold text-text-primary">{loan.amountRequested} <span className="text-sm font-normal text-text-secondary">{addresses.mockUSDT ? 'tUSDT' : 'ETH'}</span></p>
                                     </div>
-                                    <span className="px-2.5 py-1.5 rounded-lg text-xs font-semibold" style={{ backgroundColor: '#F0FDF4', color: '#16A34A', border: '1px solid #BBF7D0' }}>
+                                    <span className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--card-green-bg)] text-success border border-[var(--card-green-border)]">
                                         {loan.interestRate}% APY
                                     </span>
                                 </div>
 
                                 <div className="space-y-3 mb-5">
-                                    <div className="flex items-center justify-between p-3 rounded-xl" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                                    <div className="flex items-center justify-between p-3 rounded-xl bg-card-bg border border-border">
                                         <div className="flex items-center gap-2">
-                                            <FiTrendingUp size={14} style={{ color: '#2563EB' }} />
+                                            <FiTrendingUp size={14} className="text-brand-accent" />
                                             <span className="text-xs font-semibold text-text-secondary">Trust Score</span>
                                         </div>
                                         <div className="flex flex-col items-end gap-1">
                                             <span className="font-bold text-text-primary">{loan.onChainTrustScore}</span>
                                             <div className="flex gap-1.5">
-                                                {loan.onChainTrustScore >= 300 && <span className="px-1.5 py-0.5 rounded text-xs font-semibold" style={{ backgroundColor: '#FFFBEB', color: '#D97706' }}>Elite</span>}
-                                                {loan.onChainTrustScore >= 100 && loan.onChainTrustScore < 300 && <span className="px-1.5 py-0.5 rounded text-xs font-semibold" style={{ backgroundColor: '#F8FAFC', color: '#64748B' }}>Verified</span>}
+                                                {loan.onChainTrustScore >= 300 && <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-[var(--card-amber-bg)] text-warning border border-[var(--card-amber-border)]">Elite</span>}
+                                                {loan.onChainTrustScore >= 100 && loan.onChainTrustScore < 300 && <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-card-bg text-text-secondary border border-border">Verified</span>}
                                             </div>
                                         </div>
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-3">
-                                        <div className="p-3 rounded-xl" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
+                                        <div className="p-3 rounded-xl bg-[var(--card-green-bg)] border border-[var(--card-green-border)]">
                                             <p className="text-xs font-semibold text-text-secondary mb-1">Interest</p>
-                                            <p className="font-bold text-sm" style={{ color: '#16A34A' }}>+{(loan.amountRequested * (loan.interestRate / 100)).toFixed(3)}</p>
+                                            <p className="font-bold text-sm text-success">+{(loan.amountRequested * (loan.interestRate / 100)).toFixed(3)}</p>
                                         </div>
-                                        <div className="p-3 rounded-xl" style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
+                                        <div className="p-3 rounded-xl bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)]">
                                             <p className="text-xs font-semibold text-text-secondary mb-1">Term</p>
-                                            <p className="font-bold text-sm" style={{ color: '#2563EB' }}>{loan.durationMonths}m</p>
+                                            <p className="font-bold text-sm text-brand-accent">{loan.durationMonths}m</p>
                                         </div>
                                     </div>
 
-                                    <div className="p-4 rounded-xl" style={{ border: '1px dashed #E2E8F0' }}>
+                                    <div className="p-4 rounded-xl border border-dashed border-border">
                                         <p className="text-xs font-semibold text-text-secondary mb-2">Borrower Rationale</p>
                                         <p className="text-text-secondary text-xs line-clamp-2 leading-relaxed">"{loan.purpose}"</p>
                                     </div>
@@ -662,10 +532,16 @@ const LenderDashboard = () => {
                                 <TransactionAccordion txHash={loan.simulatedSmartContractId ? `Protocol ID: ${loan.simulatedSmartContractId}` : null} />
                                 <button
                                     onClick={() => handleFundLoan(loan._id, loan.simulatedSmartContractId, loan.borrower?.walletAddress, loan.amountRequested, loan.interestRate, loan.durationMonths)}
-                                    disabled={actionLoading === loan._id}
-                                    className="btn-primary w-full !py-4 text-xs font-bold uppercase tracking-wider"
+                                    disabled={actionLoading === loan._id || hasMismatch}
+                                    title={hasMismatch ? "Wallet address mismatch. Switch accounts in wallet extension." : ""}
+                                    className="btn-primary w-full !py-4 text-xs font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    {actionLoading === loan._id ? <FiLoader className="animate-spin inline mr-2 text-white" /> : 'Deploy Capital'}
+                                    {hasMismatch 
+                                        ? "Mismatched Wallet Address" 
+                                        : actionLoading === loan._id 
+                                            ? <><FiLoader className="animate-spin inline mr-2 text-white" /> Funding...</> 
+                                            : 'Deploy Capital'
+                                    }
                                 </button>
                             </div>
                         </div>
@@ -678,14 +554,14 @@ const LenderDashboard = () => {
  and"Funded by You" duplicates the Funded Agreements section below. */}
 
             {/* ── Upcoming Receivables Section ── */}
-            <section className="pt-8" style={{ borderTop: '1px solid #E2E8F0' }}>
+            <section className="pt-8 border-t border-border">
                 <div className="flex items-center justify-between mb-6">
                     <div>
                         <h2 className="text-xl font-semibold text-text-primary">Upcoming Receivables</h2>
                         <p className="text-sm text-text-secondary mt-1">Scheduled installments from borrowers across all active agreements.</p>
                     </div>
                     <div className="flex items-center gap-3">
-                        {upcomingLoading && <FiLoader size={16} className="animate-spin" style={{ color: '#2563EB' }} />}
+                        {upcomingLoading && <FiLoader size={16} className="animate-spin text-brand-accent" />}
                         <span className="badge">{upcomingPayments.length} Active</span>
                     </div>
                 </div>
@@ -695,7 +571,7 @@ const LenderDashboard = () => {
                         <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto text-text-primary">
                             <FiClock size={28} />
                         </div>
-                        <p className="text-text-secondary0 font-bold italic">No upcoming payments.</p>
+                        <p className="text-text-secondary font-bold italic">No upcoming payments.</p>
                         <p className="text-text-primary text-sm font-medium">Fund a loan request on the marketplace to start earning installments.</p>
                     </div>
                 ) : (
@@ -710,8 +586,7 @@ const LenderDashboard = () => {
                             const isOverdue = payment.isOverdue || (daysUntil !== null && daysUntil < 0);
 
                             return (
-                                <div key={payment.loanId} className="premium-card !p-5"
-                                    style={{ borderLeft: `4px solid ${isOverdue ? '#DC2626' : daysUntil !== null && daysUntil <= 3 ? '#D97706' : '#16A34A'}` }}>
+                                <div key={payment.loanId} className={`premium-card !p-5 border-l-4 ${isOverdue ? 'border-danger' : daysUntil !== null && daysUntil <= 3 ? 'border-warning' : 'border-success'}`}>
                                     <div className="flex justify-between items-start mb-4">
                                         <div>
                                             <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">Installment</p>
@@ -739,7 +614,7 @@ const LenderDashboard = () => {
                                             )}
                                         </div>
                                         <div>
-                                            <p className="text-[8px] text-text-secondary0 font-black uppercase tracking-widest mb-1">Borrower</p>
+                                            <p className="text-[8px] text-text-secondary font-black uppercase tracking-widest mb-1">Borrower</p>
                                             <p className="text-xs font-mono text-text-secondary">
                                                 {payment.borrowerAddress
                                                     ? `${payment.borrowerAddress.slice(0, 6)}...${payment.borrowerAddress.slice(-4)}`
@@ -770,13 +645,13 @@ const LenderDashboard = () => {
 
             {/* ── Factory Funded Agreements (Lender view) ── */}
             {addresses.loanFactory && lenderAgreements.length > 0 && (
-                <section className="pt-8" style={{ borderTop: '1px solid #E2E8F0' }}>
+                <section className="pt-8 border-t border-border">
                     <div className="flex items-center justify-between mb-6">
                         <div>
                             <h2 className="text-xl font-semibold text-text-primary">Funded Agreements</h2>
                             <p className="text-sm text-text-secondary mt-1">P2P loan contracts you've funded — track installment returns.</p>
                         </div>
-                        {lenderAgreementsLoading && <FiLoader size={16} className="animate-spin" style={{ color: '#2563EB' }} />}
+                        {lenderAgreementsLoading && <FiLoader size={16} className="animate-spin text-brand-accent" />}
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -785,7 +660,7 @@ const LenderDashboard = () => {
                             const totalExpected = (agr.totalDuration * Number(agr.monthlyPayment)).toFixed(6);
                             const progress = agr.totalDuration > 0 ? (agr.paymentsMade / agr.totalDuration) * 100 : 0;
                             return (
-                                <div key={agr.address} className="premium-card !p-6" style={{ borderLeft: `4px solid ${agr.completed ? '#16A34A' : agr.isOverdue ? '#DC2626' : '#2563EB'}` }}>
+                                <div key={agr.address} className={`premium-card !p-6 border-l-4 ${agr.completed ? 'border-success' : agr.isOverdue ? 'border-danger' : 'border-brand-accent'}`}>
                                     <div className="flex justify-between items-start mb-5">
                                         <div>
                                             <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-0.5">Agreement</p>
@@ -797,11 +672,11 @@ const LenderDashboard = () => {
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-3 mb-5">
-                                        <div className="rounded-xl p-4" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
+                                        <div className="rounded-xl p-4 bg-[var(--card-green-bg)] border border-[var(--card-green-border)]">
                                             <p className="text-xs font-semibold text-text-secondary mb-1">Received So Far</p>
-                                            <p className="font-bold" style={{ color: '#16A34A' }}>{paidSoFar} <span className="text-text-secondary text-xs font-normal">{agr.mode === 0 ? 'ETH' : 'tUSDT'}</span></p>
+                                            <p className="font-bold text-success">{paidSoFar} <span className="text-text-secondary text-xs font-normal">{agr.mode === 0 ? 'ETH' : 'tUSDT'}</span></p>
                                         </div>
-                                        <div className="rounded-xl p-4" style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
+                                        <div className="rounded-xl p-4 bg-[var(--card-blue-bg)] border border-[var(--card-blue-border)]">
                                             <p className="text-xs font-semibold text-text-secondary mb-1">Total Expected</p>
                                             <p className="font-bold text-text-primary">{totalExpected} <span className="text-text-secondary text-xs font-normal">{agr.mode === 0 ? 'ETH' : 'tUSDT'}</span></p>
                                         </div>
@@ -823,16 +698,16 @@ const LenderDashboard = () => {
                                         </div>
                                     </div>
 
-                                    <div className="grid grid-cols-4 gap-2 mb-6 rounded-xl p-3 text-center bg-slate-50 border border-slate-100">
+                                    <div className="grid grid-cols-4 gap-2 mb-6 rounded-xl p-3 text-center bg-card-bg border border-border">
                                         <div>
                                             <p className="text-[10px] text-text-secondary font-semibold uppercase tracking-wider">Received</p>
                                             <p className="text-text-primary font-bold">{agr.paymentsMade}/{agr.totalDuration}</p>
                                         </div>
-                                        <div className="border-x border-slate-200">
+                                        <div className="border-x border-border">
                                             <p className="text-[10px] text-text-secondary font-semibold uppercase tracking-wider">Monthly</p>
                                             <p className="text-brand-accent font-bold text-xs">{agr.monthlyPayment} {agr.mode === 0 ? 'ETH' : 'tUSDT'}</p>
                                         </div>
-                                        <div className="border-r border-slate-200">
+                                        <div className="border-r border-border">
                                             <p className="text-[10px] text-text-secondary font-semibold uppercase tracking-wider">Remaining</p>
                                             <p className="text-brand-accent font-bold">{agr.remainingPayments}</p>
                                         </div>
@@ -847,8 +722,8 @@ const LenderDashboard = () => {
                                             <p className="text-xs font-semibold text-text-secondary">Collection Progress</p>
                                             <p className="text-xs font-semibold text-text-secondary">{progress.toFixed(0)}%</p>
                                         </div>
-                                        <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#E2E8F0' }}>
-                                            <div className="h-full rounded-full transition-all duration-500" style={{ width: `${progress}%`, backgroundColor: '#2563EB' }} />
+                                        <div className="h-2 rounded-full overflow-hidden bg-border">
+                                            <div className="h-full rounded-full transition-all duration-500 bg-brand-accent" style={{ width: `${progress}%` }} />
                                         </div>
                                     </div>
                                 </div>

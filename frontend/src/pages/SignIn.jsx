@@ -1,15 +1,23 @@
+'use strict';
+
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+// eslint-disable-next-line no-unused-vars
+import { motion } from 'framer-motion';
 import { FiMail, FiLock, FiLoader, FiArrowLeft, FiShield, FiArrowRight, FiCheckCircle, FiKey } from 'react-icons/fi';
 import { useAuth } from '../context/AuthContext';
 import { checkIdentityOwnership } from '../blockchainService';
 import toast from 'react-hot-toast';
 import axios from 'axios';
+import { logger } from '../utils/logger';
+import { ConnectButton } from '@rainbow-me/rainbowkit';
+import { useAccount, useSignMessage } from 'wagmi';
 
 const SignIn = () => {
     const navigate = useNavigate();
-    const { login, isAuthenticated, userProfile } = useAuth();
+    const { login, walletLogin, userProfile } = useAuth();
+    const { address: connectedAddress, isConnected: isWalletConnected } = useAccount();
+    const { signMessageAsync } = useSignMessage();
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -18,6 +26,7 @@ const SignIn = () => {
     const [emailVerified, setEmailVerified] = useState(false);
     const [loading, setLoading] = useState(false);
     const [resendCooldown, setResendCooldown] = useState(0);
+    const [signingWallet, setSigningWallet] = useState(false);
 
     // Cooldown timer logic
     useEffect(() => {
@@ -44,7 +53,7 @@ const SignIn = () => {
                 toast.error(response.data.message || 'Failed to send OTP', { id: tid });
             }
         } catch (err) {
-            toast.error('Service unavailable. Try again.', { id: tid });
+            toast.error(err.response?.data?.message || 'Service unavailable. Try again.', { id: tid });
         } finally {
             setLoading(false);
         }
@@ -57,20 +66,20 @@ const SignIn = () => {
         try {
             const response = await axios.post(`${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/auth/verify-otp`, { email, otp });
             if (response.data.verified) {
-                toast.success('Aadhar Card Number Verified!', { id: tid });
+                toast.success('Email verified successfully!', { id: tid });
                 setEmailVerified(true);
             } else {
                 toast.error(response.data.message || 'Invalid code', { id: tid });
             }
         } catch (err) {
-            toast.error('Verification failed', { id: tid });
+            toast.error(err.response?.data?.message || 'Verification failed', { id: tid });
         } finally {
             setLoading(false);
         }
     };
 
     const handleLogin = async (e) => {
-        e.preventDefault();
+        if (e) e.preventDefault();
         if (!emailVerified) {
             return toast.error('Please verify your email with OTP first.');
         }
@@ -81,48 +90,87 @@ const SignIn = () => {
             const result = await login(email, password);
             if (result.success) {
                 toast.success('Signed in successfully!', { id: tid });
-
-                // Check if they need onboarding or can go to dashboard
-                // A user is fully onboarded if their KYC status is 'Verified' in the database
-                const profile = result.user || userProfile;
-
-                // Also check if they have a wallet address and soulbound token on-chain
-                const walletAddress = profile?.walletAddress || localStorage.getItem('walletAddress');
-
-                let isOnboarded = profile?.kycStatus === 'Verified';
-
-                // If DB says not verified but we have a wallet, double check on-chain just in case
-                if (!isOnboarded && walletAddress) {
-                    toast.loading('Checking on-chain Soulbound ID...', { id: tid });
-                    try {
-                        // 5s timeout for sign-in check to prevent hanging
-                        isOnboarded = await checkIdentityOwnership(walletAddress, null, 5000);
-                    } catch (rpcErr) {
-                        console.warn("[SignIn] On-chain check failed/timed out, continuing with DB state.");
-                    }
-                }
-
-                if (isOnboarded) {
-                    localStorage.setItem("isOnboarded", "true");
-                    navigate('/dashboard');
-                } else {
-                    localStorage.removeItem("isOnboarded");
-                    navigate('/onboarding');
-                }
+                handlePostAuthRedirect(result.user);
             } else {
                 toast.error(result.message || 'Login failed', { id: tid });
             }
         } catch (err) {
+            logger.error('Email signin request failed', err);
             toast.error('Connection error.', { id: tid });
         } finally {
             setLoading(false);
         }
     };
 
+    const handleWalletLogin = async () => {
+        if (!isWalletConnected || !connectedAddress) {
+            return toast.error('Please connect your wallet first.');
+        }
+
+        setSigningWallet(true);
+        const tid = toast.loading('Initiating signature verification...');
+        try {
+            // 1. Fetch challenge nonce from backend
+            const nonceRes = await axios.post(
+                `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/users/wallet-nonce`,
+                { walletAddress: connectedAddress }
+            );
+
+            if (!nonceRes.data.success || !nonceRes.data.nonce) {
+                throw new Error(nonceRes.data.message || 'Failed to fetch challenge nonce');
+            }
+
+            const nonce = nonceRes.data.nonce;
+
+            // 2. Sign message using the connected wallet client
+            toast.loading('Please sign the challenge in your wallet...', { id: tid });
+            const signature = await signMessageAsync({ message: nonce });
+
+            // 3. Post signature to login
+            toast.loading('Verifying signature on-chain...', { id: tid });
+            const result = await walletLogin(connectedAddress, signature);
+
+            if (result.success) {
+                toast.success('Authenticated successfully via wallet!', { id: tid });
+                handlePostAuthRedirect(result.user);
+            } else {
+                toast.error(result.message || 'Verification failed', { id: tid });
+            }
+        } catch (err) {
+            logger.error('Wallet authenticate error', err);
+            toast.error(err.response?.data?.message || err.message || 'Failed to authenticate via wallet.', { id: tid });
+        } finally {
+            setSigningWallet(false);
+        }
+    };
+
+    const handlePostAuthRedirect = async (profile) => {
+        const activeProfile = profile || userProfile;
+        const walletAddress = activeProfile?.walletAddress || localStorage.getItem('walletAddress');
+        let isOnboarded = activeProfile?.kycStatus === 'Verified';
+
+        if (!isOnboarded && walletAddress) {
+            try {
+                isOnboarded = await checkIdentityOwnership(walletAddress, null, 5000);
+            } catch (rpcErr) {
+                logger.warn("On-chain check failed or timed out", rpcErr);
+            }
+        }
+
+        if (isOnboarded) {
+            localStorage.setItem("isOnboarded", "true");
+            navigate('/dashboard');
+        } else {
+            localStorage.removeItem("isOnboarded");
+            navigate('/onboarding');
+        }
+    };
+
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center px-4 md:px-6 relative" style={{ backgroundColor: '#FFFFFF' }}>
+        <div className="min-h-screen flex flex-col items-center justify-center px-4 md:px-6 relative bg-bg-primary text-text-primary">
             <button
                 onClick={() => navigate('/')}
+                aria-label="Back to home"
                 className="absolute top-6 left-6 md:top-8 md:left-8 flex items-center gap-2 text-sm font-medium text-text-secondary hover:text-text-primary transition-colors group"
             >
                 <FiArrowLeft size={16} className="group-hover:-translate-x-0.5 transition-transform" /> Back to Home
@@ -136,24 +184,24 @@ const SignIn = () => {
             >
                 {/* Header */}
                 <div className="text-center mb-8">
-                    <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-5"
-                        style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
-                        <FiShield size={24} style={{ color: '#2563EB' }} />
+                    <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-5 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
+                        <FiShield size={24} className="text-brand-accent" />
                     </div>
-                    <h2 className="text-2xl font-bold text-text-primary mb-1.5">Welcome back</h2>
+                    <h2 className="text-2xl font-bold mb-1.5">Welcome back</h2>
                     <p className="text-sm text-text-secondary">Sign in to your PanCred account</p>
                 </div>
 
                 {/* Form Card */}
-                <div className="rounded-2xl p-7 md:p-8" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                <div className="rounded-2xl p-7 md:p-8 bg-card-bg border border-border shadow-premium">
                     <form onSubmit={handleLogin} className="space-y-5">
                         <div className="space-y-4">
                             {/* Email */}
                             <div>
-                                <label className="block text-sm font-medium text-text-primary mb-1.5">Email Address</label>
+                                <label htmlFor="email" className="block text-sm font-medium mb-1.5">Email Address</label>
                                 <div className="relative">
                                     <FiMail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary" size={16} />
                                     <input
+                                        id="email"
                                         type="email"
                                         required
                                         disabled={emailVerified}
@@ -167,10 +215,11 @@ const SignIn = () => {
 
                             {/* Password */}
                             <div>
-                                <label className="block text-sm font-medium text-text-primary mb-1.5">Password</label>
+                                <label htmlFor="password" className="block text-sm font-medium mb-1.5">Password</label>
                                 <div className="relative">
                                     <FiLock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary" size={16} />
                                     <input
+                                        id="password"
                                         type="password"
                                         required
                                         className="form-input pl-10"
@@ -186,7 +235,7 @@ const SignIn = () => {
                                     type="button"
                                     onClick={handleSendOTP}
                                     disabled={loading}
-                                    className="btn-primary w-full"
+                                    className="btn-primary w-full cursor-pointer"
                                 >
                                     {loading ? <FiLoader className="animate-spin" size={16} /> : <><FiKey size={16} /> Send Verification Code</>}
                                 </button>
@@ -200,7 +249,9 @@ const SignIn = () => {
                                     <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">Verification Code</p>
                                     <p className="text-sm text-text-secondary">Sent to <span className="font-medium text-text-primary">{email}</span></p>
                                 </div>
+                                <label htmlFor="otp" className="sr-only">6-Digit Verification Code</label>
                                 <input
+                                    id="otp"
                                     type="text"
                                     maxLength={6}
                                     placeholder="000000"
@@ -212,7 +263,7 @@ const SignIn = () => {
                                     <button
                                         type="button"
                                         onClick={() => setShowOTP(false)}
-                                        className="btn-ghost !py-2.5 text-sm"
+                                        className="btn-ghost !py-2.5 text-sm cursor-pointer"
                                     >
                                         Back
                                     </button>
@@ -220,7 +271,7 @@ const SignIn = () => {
                                         type="button"
                                         onClick={handleVerifyOTP}
                                         disabled={loading}
-                                        className="btn-primary !py-2.5 text-sm"
+                                        className="btn-primary !py-2.5 text-sm cursor-pointer"
                                     >
                                         {loading ? <FiLoader className="animate-spin" size={14} /> : 'Verify'}
                                     </button>
@@ -231,18 +282,17 @@ const SignIn = () => {
                         {/* Verified state */}
                         {emailVerified && (
                             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
-                                <div className="flex items-center gap-3 p-3.5 rounded-xl"
-                                    style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                                    <FiCheckCircle style={{ color: '#16A34A' }} size={18} className="flex-shrink-0" />
+                                <div className="flex items-center gap-3 p-3.5 rounded-xl bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800">
+                                    <FiCheckCircle className="text-success flex-shrink-0" size={18} />
                                     <div>
-                                        <p className="text-xs font-semibold" style={{ color: '#16A34A' }}>Email Verified</p>
+                                        <p className="text-xs font-semibold text-success">Email Verified</p>
                                         <p className="text-xs text-text-secondary truncate">{email}</p>
                                     </div>
                                 </div>
                                 <button
                                     type="submit"
                                     disabled={loading}
-                                    className="btn-primary w-full !py-3.5"
+                                    className="btn-primary w-full !py-3.5 cursor-pointer"
                                 >
                                     {loading ? <FiLoader className="animate-spin" size={16} /> : <>Sign In <FiArrowRight size={16} /></>}
                                 </button>
@@ -250,10 +300,77 @@ const SignIn = () => {
                         )}
                     </form>
 
-                    <div className="mt-6 pt-5 text-center" style={{ borderTop: '1px solid #E2E8F0' }}>
+                    {/* OR Divider */}
+                    <div className="flex items-center my-6">
+                        <div className="flex-1 h-px bg-border"></div>
+                        <span className="text-xs font-semibold text-text-secondary uppercase px-3">Web3 Authentication</span>
+                        <div className="flex-1 h-px bg-border"></div>
+                    </div>
+
+                    {/* Wallet Connect & Signature Login */}
+                    <div className="flex flex-col items-center gap-3">
+                        <ConnectButton.Custom>
+                            {({ account, chain, openAccountModal, openConnectModal, mounted }) => {
+                                const ready = mounted;
+                                const connected = ready && account && chain;
+                                return (
+                                    <div
+                                        {...(!ready && {
+                                            'aria-hidden': true,
+                                            'style': {
+                                                opacity: 0,
+                                                pointerEvents: 'none',
+                                                userSelect: 'none',
+                                            },
+                                        })}
+                                        className="w-full"
+                                    >
+                                        {(() => {
+                                            if (!connected) {
+                                                return (
+                                                    <button
+                                                        onClick={openConnectModal}
+                                                        type="button"
+                                                        className="btn-ghost w-full flex items-center justify-center gap-2 border border-border hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                                    >
+                                                        Connect Wallet
+                                                    </button>
+                                                );
+                                            }
+                                            return (
+                                                <div className="flex flex-col gap-2 w-full">
+                                                    <button
+                                                        onClick={openAccountModal}
+                                                        type="button"
+                                                        className="text-xs font-mono text-text-secondary bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 px-3 py-2.5 rounded-lg truncate w-full text-center cursor-pointer"
+                                                    >
+                                                        Connected Wallet: {account.displayName}
+                                                    </button>
+                                                    <button
+                                                        onClick={handleWalletLogin}
+                                                        type="button"
+                                                        disabled={signingWallet}
+                                                        className="btn-primary w-full cursor-pointer"
+                                                    >
+                                                        {signingWallet ? (
+                                                            <><FiLoader className="animate-spin" size={16} /> Verifying...</>
+                                                        ) : (
+                                                            'Verify & Sign In'
+                                                        )}
+                                                    </button>
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
+                                );
+                            }}
+                        </ConnectButton.Custom>
+                    </div>
+
+                    <div className="mt-6 pt-5 text-center border-t border-border">
                         <p className="text-sm text-text-secondary">
                             Don't have an account?{' '}
-                            <button onClick={() => navigate('/signup')} className="font-semibold ml-1 transition-colors" style={{ color: '#2563EB' }}>
+                            <button onClick={() => navigate('/signup')} className="font-semibold ml-1 transition-colors text-brand-accent hover:underline cursor-pointer">
                                 Create Account
                             </button>
                         </p>

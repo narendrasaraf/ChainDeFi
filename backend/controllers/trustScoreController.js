@@ -1,5 +1,8 @@
+'use strict';
+
 const TrustScoreHistory = require('../models/TrustScoreHistory');
 const User = require('../models/User');
+const logger = require('../utils/logger');
 
 /**
  * @desc    Get trust score history for a user
@@ -11,11 +14,10 @@ const getTrustScoreHistory = async (req, res) => {
         const userId = req.user._id;
 
         const history = await TrustScoreHistory.find({ user: userId })
-            .sort({ createdAt: -1 }) // Newest first
+            .sort({ createdAt: -1 })
             .populate('associatedLoan', 'amountRequested interestRate status')
             .lean();
 
-        // Also fetch current score
         const user = await User.findById(userId).select('trustScore name role');
 
         res.status(200).json({
@@ -26,7 +28,7 @@ const getTrustScoreHistory = async (req, res) => {
             history
         });
     } catch (error) {
-        console.error('Error fetching trust score history:', error);
+        logger.error('Error fetching trust score history', { error: error.message });
         res.status(500).json({
             success: false,
             message: 'Server Error fetching trust score history.'
@@ -34,6 +36,4 @@ const getTrustScoreHistory = async (req, res) => {
     }
 };
 
-module.exports = {
-    getTrustScoreHistory
-};
+module.exports = { getTrustScoreHistory };

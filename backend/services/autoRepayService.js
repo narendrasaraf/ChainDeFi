@@ -9,17 +9,13 @@
  *  2. Fetches all 'Funded' LoanRequests that have an on-chain agreementAddress.
  *  3. For each agreement, reads getStatus() directly from the chain.
  *  4. If block.timestamp >= nextDueTimestamp AND loan is not completed:
- *       → Calls agreement.repayInstallment() using the backend signer
- *         (automationService wallet).
- *       → token.transferFrom(borrower, lender, amount) is executed on-chain.
- *         Borrower MUST have approved the agreement contract for >= monthlyPayment tUSDT.
+ *       → Calls agreement.repayInstallment() using the backend signer.
  *  5. On success: logs, updates DB status, records trust score.
  *  6. On failure: logs revert reason, records missed payment in DB.
  *
  * .env required:
  *   SEPOLIA_RPC_URL   — Sepolia JSON-RPC endpoint
  *   PRIVATE_KEY       — Backend automation wallet private key
- *                       This wallet == automationService in every LoanAgreement.
  */
 
 const cron = require('node-cron');
@@ -30,10 +26,10 @@ const nodemailer = require('nodemailer');
 
 const LoanRequest = require('../models/LoanRequest');
 const User = require('../models/User');
-const TrustScoreHistory = require('../models/TrustScoreHistory');
 const trustScore = require('./trustScoreService');
+const logger = require('../utils/logger');
 
-// ── ABI & Addresses ───────────────────────────────────────────────────────────
+// ABI & Addresses
 const ADDRESSES_PATH = path.join(__dirname, '../contracts/addresses.json');
 const AGREEMENT_ABI_PATH = path.join(__dirname, '../contracts/LoanAgreement.json');
 const USDT_ABI_PATH = path.join(__dirname, '../contracts/MockUSDT.json');
@@ -46,11 +42,10 @@ if (fs.existsSync(ADDRESSES_PATH)) addresses = JSON.parse(fs.readFileSync(ADDRES
 if (fs.existsSync(AGREEMENT_ABI_PATH)) agreementAbi = JSON.parse(fs.readFileSync(AGREEMENT_ABI_PATH, 'utf8'));
 if (fs.existsSync(USDT_ABI_PATH)) usdtAbi = JSON.parse(fs.readFileSync(USDT_ABI_PATH, 'utf8'));
 
-// Support both { abi: [...] } wrapped and flat array formats
 if (agreementAbi && agreementAbi.abi) agreementAbi = agreementAbi.abi;
 if (usdtAbi && usdtAbi.abi) usdtAbi = usdtAbi.abi;
 
-// ── Signer & Provider ─────────────────────────────────────────────────────────
+// Signer & Provider
 let provider;
 let signerWallet;
 
@@ -59,16 +54,16 @@ function initSigner() {
     const pk = process.env.PRIVATE_KEY;
 
     if (!rpc || !pk) {
-        console.error('[AutoRepay] ❌  SEPOLIA_RPC_URL or PRIVATE_KEY missing in .env');
+        logger.error('AutoRepay: SEPOLIA_RPC_URL or PRIVATE_KEY missing in .env');
         return false;
     }
     provider = new ethers.JsonRpcProvider(rpc);
     signerWallet = new ethers.Wallet(pk, provider);
-    console.log(`[AutoRepay] 🔑  Signer loaded: ${signerWallet.address}`);
+    logger.info('AutoRepay signer loaded', { address: signerWallet.address });
     return true;
 }
 
-// ── Email (fire-and-forget) ───────────────────────────────────────────────────
+// Email (fire-and-forget)
 async function sendEmail(to, subject, html) {
     if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) return;
     try {
@@ -77,17 +72,16 @@ async function sendEmail(to, subject, html) {
             auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS }
         });
         await transporter.sendMail({ from: process.env.EMAIL_USER, to, subject, html });
-        console.log(`[AutoRepay] 📧  Email sent → ${to}`);
+        logger.info('AutoRepay email sent', { to });
     } catch (err) {
-        console.warn('[AutoRepay] ⚠️   Email send failed (non-critical):', err.message);
+        logger.warn('AutoRepay email send failed', { error: err.message });
     }
 }
-
 
 // ── Core: process one agreement ───────────────────────────────────────────────
 
 async function processAgreement(loanDoc, agreementAddress) {
-    const tag = `[AutoRepay][${agreementAddress.slice(0, 8)}]`;
+    const tag = agreementAddress.slice(0, 10);
 
     // 1. Read on-chain status
     let status, loanStatusEnum, modeEnum;
@@ -96,26 +90,27 @@ async function processAgreement(loanDoc, agreementAddress) {
         status = await agr.getStatus();
         try {
             loanStatusEnum = await agr.getLoanStatus();
-            modeEnum = await agr.getLoanMode(); // 0: ETH, 1: ERC20
+            modeEnum = await agr.getLoanMode();
         } catch {
-            loanStatusEnum = 0; // Legacy fallback
-            modeEnum = 0; // Legacy fallback (ETH)
+            loanStatusEnum = 0;
+            modeEnum = 0;
         }
     } catch (readErr) {
-        console.error(JSON.stringify({ event: 'Read Error', agreement: agreementAddress, error: readErr.message }));
+        logger.error('Agreement read error', { agreement: tag, error: readErr.message });
         return;
     }
 
     // 2. Skip automation for ETH loans
     if (modeEnum === 0n || modeEnum === 0) {
-        console.log(JSON.stringify({ event: 'AutopaySkipped', reason: 'ETH loan', loanId: loanDoc._id.toString() }));
+        logger.debug('AutoPay skipped (ETH loan)', { loanId: loanDoc._id.toString() });
         return;
     }
 
     // loanStatusEnum => 0: Active, 1: Completed, 2: Defaulted
-    console.log(`[Diagnostic] Agrmnt=${agreementAddress.slice(0, 8)} | statusEnum=${loanStatusEnum} | modeEnum=${modeEnum}`);
+    logger.debug('Agreement status', { agreement: tag, statusEnum: Number(loanStatusEnum), modeEnum: Number(modeEnum) });
+
     if (loanStatusEnum === 1n || status._completed) {
-        console.log(JSON.stringify({ event: 'Loan Completed', loanId: loanDoc._id.toString(), agreement: agreementAddress }));
+        logger.info('Loan completed', { loanId: loanDoc._id.toString(), agreement: tag });
         if (loanDoc.status !== 'Repaid') {
             loanDoc.status = 'Repaid';
             await loanDoc.save();
@@ -124,22 +119,20 @@ async function processAgreement(loanDoc, agreementAddress) {
     }
 
     if (loanStatusEnum === 2n || Number(status._missedPayments) > 3) {
-        console.log(JSON.stringify({ event: 'Loan Defaulted', loanId: loanDoc._id.toString(), agreement: agreementAddress }));
+        logger.info('Loan defaulted', { loanId: loanDoc._id.toString(), agreement: tag });
         if (loanDoc.status !== 'Defaulted') {
             loanDoc.status = 'Defaulted';
             await loanDoc.save();
-            // Apply -150 for loan default (one-time, only when first transitioning to Defaulted)
             if (loanDoc.borrower) {
                 try {
                     await trustScore.decreaseScore(loanDoc.borrower, 150, trustScore.ACTIONS.LOAN_DEFAULTED);
                 } catch (tsErr) {
-                    console.warn('[AutoRepay] ⚠️   TrustScore default penalty failed:', tsErr.message);
+                    logger.warn('TrustScore default penalty failed', { error: tsErr.message });
                 }
             }
         }
         return;
     }
-
 
     const {
         _paymentsMade,
@@ -147,75 +140,67 @@ async function processAgreement(loanDoc, agreementAddress) {
         _nextDueTimestamp,
         _monthlyPayment,
         _remainingPayments,
-        _completed,
-        _missedPayments,
-        _isOverdue,
         _borrowerAllowance
     } = status;
 
-    console.log(`[Diagnostic] _remainingPayments = ${Number(_remainingPayments)}`);
     if (Number(_remainingPayments) === 0) return;
 
     const latestBlock = await provider.getBlock('latest');
     const blockTs = latestBlock.timestamp;
     const dueSec = Number(_nextDueTimestamp);
-    const diffSecs = dueSec - blockTs;
-    const monthlyAmt = _monthlyPayment;   // BigInt (raw token units, 6 decimals)
+    const monthlyAmt = _monthlyPayment;
 
-    // Log detailed diagnostics per user request
+    // 3. Not yet due — nothing to do
+    if (blockTs < dueSec) {
+        logger.debug('AutoPay skipped (not yet due)', {
+            loanId: loanDoc._id.toString(),
+            remainingSecs: dueSec - blockTs
+        });
+        return;
+    }
+
+    // Deep diagnostics only run when payment is actually due
     const agr = new ethers.Contract(agreementAddress, agreementAbi, provider);
     const tokenAddress = await agr.token();
     const tokenContract = new ethers.Contract(tokenAddress, usdtAbi, provider);
     const borrowerAddress = loanDoc.borrower?.walletAddress || loanDoc.borrower;
     const bal = await tokenContract.balanceOf(borrowerAddress);
 
-    console.log(`\n[AutoRepay] 🔍 Deep Diagnostic — Loan: ${loanDoc._id} | Agrmnt: ${agreementAddress}`);
-    console.log(`- Block Timestamp: ${blockTs}`);
-    console.log(`- Next Due Date  : ${dueSec}`);
-    console.log(`- Difference Secs: ${diffSecs} (negative means overdue)`);
-    console.log(`- Loan Mode      : ${modeEnum === 0n || modeEnum === 0 ? 'ETH' : 'ERC20'}`);
-    console.log(`- Loan Status    : ${loanStatusEnum}`);
-    console.log(`- Borrower Bal   : ${ethers.formatUnits(bal, 6)} tUSDT`);
-    console.log(`- Allowance      : ${ethers.formatUnits(_borrowerAllowance, 6)} tUSDT`);
-
-    // 3. Not yet due — nothing to do
-    if (blockTs < dueSec) {
-        console.log(`Autopay skipped - too early (${diffSecs}s remaining)`);
-        return;
-    }
-
-    console.log(`Autopay condition met`);
-
-    console.log(`${tag} 🔔  Payment due! Paid ${Number(_paymentsMade)}/${Number(_totalDuration)}`);
+    logger.info('Payment due', {
+        loanId: loanDoc._id.toString(),
+        agreement: tag,
+        blockTs,
+        dueSec,
+        balance: ethers.formatUnits(bal, 6),
+        allowance: ethers.formatUnits(_borrowerAllowance, 6),
+        paid: `${Number(_paymentsMade)}/${Number(_totalDuration)}`
+    });
 
     // 4. Check borrower has approved enough tokens
-    const allowance = _borrowerAllowance;   // BigInt
+    const allowance = _borrowerAllowance;
     if (allowance < monthlyAmt) {
-        const needed = ethers.formatUnits(monthlyAmt, 6);
-        const hasAllowance = ethers.formatUnits(allowance, 6);
-        console.warn(`${tag} ⚠️   Insufficient allowance. Need ${needed} tUSDT, approved ${hasAllowance} tUSDT.`);
+        logger.warn('Insufficient allowance', {
+            agreement: tag,
+            needed: ethers.formatUnits(monthlyAmt, 6),
+            approved: ethers.formatUnits(allowance, 6)
+        });
 
-        // Mark missed payment locally
-        loanDoc.status = loanDoc.status === 'Funded' ? 'Funded' : loanDoc.status; // keep status
+        loanDoc.status = loanDoc.status === 'Funded' ? 'Funded' : loanDoc.status;
         if (!loanDoc.metadata) loanDoc.set('metadata', {}, { strict: false });
         await loanDoc.save();
 
-        // Penalise trust score off-chain
         if (loanDoc.borrower) {
             try {
                 const bId = loanDoc.borrower?._id || loanDoc.borrower;
                 await trustScore.decreaseScore(bId, 50, trustScore.ACTIONS.INSTALLMENT_MISSED);
             } catch (err) {
-                console.warn('[AutoRepay] ⚠️   TrustScore decrease failed:', err.message);
+                logger.warn('TrustScore decrease failed', { error: err.message });
             }
         }
-
-        // Notify borrower (Email disabled per request)
-
         return;
     }
 
-    // 5. Execute repayInstallment() on-chain (with max 2 attempts retry logic)
+    // 5. Execute repayInstallment() on-chain
     try {
         const agrWithSigner = new ethers.Contract(agreementAddress, agreementAbi, signerWallet);
         let receipt = null;
@@ -223,55 +208,50 @@ async function processAgreement(loanDoc, agreementAddress) {
         let attempts = 0;
         const maxAttempts = 2;
 
-        console.log(JSON.stringify({ event: 'AutopayExecuted', loanId: loanDoc._id.toString() }));
-
         while (attempts < maxAttempts && !receipt) {
             try {
                 attempts++;
 
-                // Estimate gas before calling to catch reverts early
                 let gasEst;
                 try {
                     gasEst = await agrWithSigner.repayInstallment.estimateGas();
-                    console.log(`- Gas Est: ${gasEst.toString()}`);
+                    logger.debug('Gas estimated', { gas: gasEst.toString() });
                 } catch (gasErr) {
-                    console.error(`Autopay failed - revert reason during gas estimation:`);
-                    console.error(`- error.reason: ${gasErr.reason}`);
-                    console.error(`- error.data: ${gasErr.data}`);
-                    console.error(`- error.stack: ${gasErr.stack}`);
+                    logger.error('Gas estimation reverted', {
+                        reason: gasErr.reason,
+                        data: gasErr.data
+                    });
                     throw gasErr;
                 }
 
                 tx = await agrWithSigner.repayInstallment({ gasLimit: gasEst * 120n / 100n });
-                console.log(`- Tx Hash: ${tx.hash}`);
+                logger.debug('Transaction sent', { txHash: tx.hash });
                 receipt = await tx.wait();
-                console.log(`Autopay success`);
+                logger.info('AutoPay success', { agreement: tag, txHash: tx.hash });
             } catch (err) {
                 if (attempts === maxAttempts) {
-                    console.error(`Autopay failed - revert reason:`);
-                    console.error(`- error.reason: ${err.reason}`);
-                    console.error(`- error.data: ${err.data}`);
-                    console.error(`- error.stack: ${err.stack}`);
+                    logger.error('AutoPay failed after retries', {
+                        reason: err.reason,
+                        data: err.data
+                    });
                     throw err;
                 }
-                console.log(JSON.stringify({ event: 'Transaction Retry', agreement: agreementAddress, attempt: attempts }));
+                logger.debug('Transaction retry', { agreement: tag, attempt: attempts });
             }
         }
 
-        console.log(JSON.stringify({
-            event: 'Installment Paid',
+        logger.info('Installment paid', {
             loanId: loanDoc._id.toString(),
             txHash: tx.hash,
             blockNumber: receipt.blockNumber,
             paymentsMade: Number(_paymentsMade) + 1
-        }));
+        });
 
         // 6. Update DB
         loanDoc.repaymentTxHash = tx.hash;
         if (Number(_remainingPayments) === 1) {
-            // This was the last payment
             loanDoc.status = 'Repaid';
-            console.log(`${tag} 🏁  Final installment — marking Repaid in DB.`);
+            logger.info('Final installment — marking Repaid', { loanId: loanDoc._id.toString() });
         }
         await loanDoc.save();
 
@@ -282,16 +262,12 @@ async function processAgreement(loanDoc, agreementAddress) {
                 const isFirstInstallment = !loanDoc.firstInstallmentRewarded;
 
                 if (isFirstInstallment) {
-                    // +50 first-installment bonus (idempotent per-loan guard)
                     await trustScore.increaseScore(bId, 50, trustScore.ACTIONS.FIRST_INSTALLMENT);
                     loanDoc.firstInstallmentRewarded = true;
-                    // Don't await save here, will save once at end of function
                 } else {
-                    // +20 for each subsequent installment
                     await trustScore.increaseScore(bId, 20, trustScore.ACTIONS.INSTALLMENT_PAID);
                 }
 
-                // If this was the FINAL payment, handle completedLoans + milestone bonus
                 if (Number(_remainingPayments) === 1) {
                     const borrowerUser = await User.findById(bId);
                     if (borrowerUser) {
@@ -300,11 +276,14 @@ async function processAgreement(loanDoc, agreementAddress) {
                         }
                         borrowerUser.completedLoans = (borrowerUser.completedLoans ?? 0) + 1;
                         await borrowerUser.save();
-                        console.log(`[AutoRepay] 🏆  completedLoans → ${borrowerUser.completedLoans} for ${bId}`);
+                        logger.info('completedLoans incremented', {
+                            borrowerId: bId.toString(),
+                            completedLoans: borrowerUser.completedLoans
+                        });
                     }
                 }
             } catch (tsErr) {
-                console.warn('[AutoRepay] ⚠️   TrustScore reward failed:', tsErr.message);
+                logger.warn('TrustScore reward failed', { error: tsErr.message });
             }
         }
         await loanDoc.save();
@@ -317,51 +296,47 @@ async function processAgreement(loanDoc, agreementAddress) {
                 const paidNum = Number(_paymentsMade) + 1;
                 await sendEmail(
                     borrowerUser.email,
-                    '✅  PanCred: Installment Paid Successfully',
+                    'PanCred: Installment Paid Successfully',
                     `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:32px;">
                         <h2 style="color:#22c55e;">Installment #${paidNum} Paid</h2>
                         <p>Hi ${borrowerUser.name},</p>
                         <p>Your installment of <strong>${paid} tUSDT</strong> has been processed automatically.</p>
                         <p>Installments paid: <strong>${paidNum} / ${Number(_totalDuration)}</strong></p>
                         <p>Transaction: <a href="https://sepolia.etherscan.io/tx/${tx.hash}">${tx.hash.slice(0, 20)}...</a></p>
-                        <p style="color:#22c55e;">Your trust score has been updated! 🎉</p>
+                        <p style="color:#22c55e;">Your trust score has been updated!</p>
                     </div>`
                 );
             }
         } catch (_) { /* non-critical */ }
 
     } catch (txErr) {
-        // 9. On-chain call failed
         const reason = txErr.reason || txErr.message?.slice(0, 120) || 'Unknown error';
-        console.log(JSON.stringify({ event: 'Installment Missed', loanId: loanDoc._id.toString(), reason: reason }));
+        logger.info('Installment missed', { loanId: loanDoc._id.toString(), reason });
 
-        // Penalise trust score
         if (loanDoc.borrower) {
             try {
                 await trustScore.decreaseScore(loanDoc.borrower, 50, trustScore.ACTIONS.INSTALLMENT_MISSED);
             } catch (tsErr) {
-                console.warn('[AutoRepay] ⚠️   TrustScore decrease failed:', tsErr.message);
+                logger.warn('TrustScore decrease failed', { error: tsErr.message });
             }
         }
-
-        // Failure notification (Email disabled per request)
     }
 }
 
 // ── Main Cron Tick ────────────────────────────────────────────────────────────
 let isRunning = false;
+
 async function runRepaymentCycle() {
     if (isRunning) return;
     isRunning = true;
     try {
-        console.log(`\n[AutoRepay] ⏰  Cron tick — ${new Date().toISOString()}`);
+        logger.info('AutoRepay cron tick', { timestamp: new Date().toISOString() });
 
         if (!signerWallet) {
-            console.warn('[AutoRepay] No signer — skipping tick.');
+            logger.warn('AutoRepay: No signer — skipping tick');
             return;
         }
 
-        // Fetch all Funded loans that have an on-chain agreement address
         let loans;
         try {
             loans = await LoanRequest.find({
@@ -369,32 +344,29 @@ async function runRepaymentCycle() {
                 simulatedSmartContractId: { $exists: true, $ne: null }
             }).populate('borrower', '_id email name trustScore walletAddress');
         } catch (dbErr) {
-            console.error('[AutoRepay] ❌  DB query failed:', dbErr.message);
+            logger.error('AutoRepay DB query failed', { error: dbErr.message });
             return;
         }
 
         if (!loans.length) {
-            console.log('[AutoRepay] 📭  No active funded loans found.');
+            logger.debug('AutoRepay: No active funded loans found');
             return;
         }
 
-        console.log(`[AutoRepay] 📋  Processing ${loans.length} active loan(s)...`);
+        logger.info('AutoRepay processing loans', { count: loans.length });
 
-        // Process sequentially to avoid RPC rate-limit hammering
         for (const loan of loans) {
             let agreementAddress = loan.simulatedSmartContractId;
 
-            // Validate it looks like an Ethereum address (factory-deployed agreements)
             try {
                 agreementAddress = ethers.getAddress(agreementAddress.toLowerCase());
-            } catch (e) {
-                console.log(`[AutoRepay] Invalid checksum or address: ${agreementAddress}`);
+            } catch {
+                logger.debug('AutoRepay: Invalid address, skipping', { address: agreementAddress });
                 continue;
             }
 
-            // Just note if newly created and processing for the first time
             if (!loan.onChainProcessed) {
-                console.log(JSON.stringify({ event: 'Loan Created', loanId: loan._id.toString(), agreement: agreementAddress }));
+                logger.info('New loan detected', { loanId: loan._id.toString(), agreement: agreementAddress });
                 loan.onChainProcessed = true;
                 await loan.save();
             }
@@ -402,7 +374,7 @@ async function runRepaymentCycle() {
             await processAgreement(loan, agreementAddress);
         }
 
-        console.log(`[AutoRepay] ✔️   Cycle complete.\n`);
+        logger.info('AutoRepay cycle complete');
     } finally {
         isRunning = false;
     }
@@ -411,39 +383,14 @@ async function runRepaymentCycle() {
 // ── Start ─────────────────────────────────────────────────────────────────────
 function startAutoRepayScheduler() {
     if (!initSigner()) {
-        console.error('[AutoRepay] ⛔  Scheduler not started — missing env vars.');
+        logger.error('AutoRepay scheduler not started — missing env vars');
         return;
     }
 
-    console.log('[AutoRepay] 🟢  Starting scheduler — interval: every 60 seconds');
+    logger.info('AutoRepay scheduler started (interval: 60s)');
 
-    // Fire immediately on start, then every 60 seconds
     runRepaymentCycle();
-    cron.schedule('* * * * *', runRepaymentCycle); // every 60s (every minute)
+    cron.schedule('* * * * *', runRepaymentCycle);
 }
 
-// ── Manual Trigger ────────────────────────────────────────────────────────────
-async function forceAutoPay(loanId) {
-    console.log(`\n[AutoRepay] 🛠️ Manual Trigger: force-autopay for loan ${loanId}`);
-    try {
-        if (!initSigner()) {
-            throw new Error('Signer missing - check env vars');
-        }
-        const loan = await LoanRequest.findById(loanId).populate('borrower', '_id email name trustScore walletAddress');
-        if (!loan) {
-            console.log(`[AutoRepay] ❌ Loan not found.`);
-            return { success: false, message: 'Loan not found' };
-        }
-        if (!loan.simulatedSmartContractId) {
-            console.log(`[AutoRepay] ❌ Loan has no smart contract ID.`);
-            return { success: false, message: 'Loan not yet funded/deployed on-chain' };
-        }
-        await processAgreement(loan, loan.simulatedSmartContractId);
-        return { success: true, message: 'Manual trigger completed, check logs for details' };
-    } catch (err) {
-        console.error(`[AutoRepay] ❌ Manual Trigger Error:`, err);
-        return { success: false, message: err.message };
-    }
-}
-
-module.exports = { startAutoRepayScheduler, forceAutoPay };
+module.exports = { startAutoRepayScheduler };

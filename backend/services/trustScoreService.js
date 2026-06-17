@@ -1,34 +1,13 @@
 'use strict';
-/**
- * trustScoreService.js
- * ─────────────────────────────────────────────────────────────────────────────
- * Off-chain CIBIL-style scoring engine.
- *
- * Score range: 300 – 900
- * All updates are journaled into user.trustHistory and logged as structured JSON.
- *
- * Public API:
- *   increaseScore(userId, points, reason)  → Promise<Number>  new score
- *   decreaseScore(userId, points, reason)  → Promise<Number>  new score
- */
 
 const User = require('../models/User');
+const TrustScoreHistory = require('../models/TrustScoreHistory');
+const logger = require('../utils/logger');
 
-const MIN_SCORE = 300;
-const MAX_SCORE = 900;
+const MIN_SCORE = 0;
+const MAX_SCORE = 1000;
 
-/** Clamp helper */
 const clamp = (n) => Math.max(MIN_SCORE, Math.min(MAX_SCORE, n));
-
-/** Structured JSON log helper */
-function logTrustEvent(user, newScore, reason) {
-    console.log(JSON.stringify({
-        event: 'TrustScoreUpdated',
-        user: user.walletAddress || user._id.toString(),
-        newScore,
-        reason
-    }));
-}
 
 // ─── Action keys that are one-time bonuses (idempotency guards) ─────────────
 const ACTION_FIRST_INSTALLMENT = 'First Installment Paid';
@@ -37,10 +16,23 @@ const ACTION_SBT_MINTED = 'SBT Minted';
 const ACTION_KYC_VERIFIED = 'KYC Verified';
 
 /**
+ * trustScoreService.js
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Off-chain CIBIL-style scoring engine.
+ *
+ * Score range: 0 – 1000 (aligned with on-chain TrustScoreRegistry)
+ * All updates are journaled into the TrustScoreHistory collection.
+ *
+ * Public API:
+ *   increaseScore(userId, points, reason)  → Promise<Number>  new score
+ *   decreaseScore(userId, points, reason)  → Promise<Number>  new score
+ */
+
+/**
  * Increase a user's trust score.
  *
- * Idempotency rules built-in:
- *  - ACTION_FIRST_INSTALLMENT   → guarded by user.hasReceivedFirstInstallmentBonus
+ * Idempotency rules:
+ *  - ACTION_FIRST_INSTALLMENT    → guarded by user.hasReceivedFirstInstallmentBonus
  *  - ACTION_FIRST_FULL_REPAYMENT → guarded by user.hasReceivedFirstFullRepaymentBonus
  *
  * @param {string|ObjectId} userId
@@ -54,10 +46,10 @@ exports.increaseScore = async (userId, points, reason) => {
         const user = await User.findById(id);
         if (!user) throw new Error(`User ${userId} not found`);
 
-        // ── Idempotency guards ──────────────────────────────────────────────
+        // Idempotency guards
         if (reason === ACTION_FIRST_INSTALLMENT) {
             if (user.hasReceivedFirstInstallmentBonus) {
-                console.log(`[TrustScore] Skipped duplicate first-installment bonus for ${userId}`);
+                logger.debug('Skipped duplicate first-installment bonus', { userId: id.toString() });
                 return user.trustScore;
             }
             user.hasReceivedFirstInstallmentBonus = true;
@@ -65,7 +57,7 @@ exports.increaseScore = async (userId, points, reason) => {
 
         if (reason === ACTION_FIRST_FULL_REPAYMENT) {
             if (user.hasReceivedFirstFullRepaymentBonus) {
-                console.log(`[TrustScore] Skipped duplicate first-loan-completed bonus for ${userId}`);
+                logger.debug('Skipped duplicate first-loan-completed bonus', { userId: id.toString() });
                 return user.trustScore;
             }
             user.hasReceivedFirstFullRepaymentBonus = true;
@@ -75,19 +67,27 @@ exports.increaseScore = async (userId, points, reason) => {
         const newScore = clamp(oldScore + points);
 
         user.trustScore = newScore;
-        user.trustHistory.push({
-            action: reason,
-            points: +points,
+
+        await TrustScoreHistory.create({
+            user: user._id,
+            changeAmount: +points,
+            previousScore: oldScore,
             newScore,
-            timestamp: new Date()
+            reason,
         });
 
         await user.save();
-        logTrustEvent(user, newScore, reason);
+
+        logger.info('Trust score updated', {
+            userId: (user.walletAddress || user._id).toString(),
+            oldScore,
+            newScore,
+            reason
+        });
 
         return newScore;
     } catch (err) {
-        console.error(`[TrustScore] increaseScore error (userId=${userId}):`, err.message);
+        logger.error('increaseScore error', { userId: userId?.toString(), error: err.message });
         throw err;
     }
 };
@@ -110,19 +110,27 @@ exports.decreaseScore = async (userId, points, reason) => {
         const newScore = clamp(oldScore - points);
 
         user.trustScore = newScore;
-        user.trustHistory.push({
-            action: reason,
-            points: -Math.abs(points), // always negative for penalties
+
+        await TrustScoreHistory.create({
+            user: user._id,
+            changeAmount: -Math.abs(points),
+            previousScore: oldScore,
             newScore,
-            timestamp: new Date()
+            reason,
         });
 
         await user.save();
-        logTrustEvent(user, newScore, reason);
+
+        logger.info('Trust score updated', {
+            userId: (user.walletAddress || user._id).toString(),
+            oldScore,
+            newScore,
+            reason
+        });
 
         return newScore;
     } catch (err) {
-        console.error(`[TrustScore] decreaseScore error (userId=${userId}):`, err.message);
+        logger.error('decreaseScore error', { userId: userId?.toString(), error: err.message });
         throw err;
     }
 };

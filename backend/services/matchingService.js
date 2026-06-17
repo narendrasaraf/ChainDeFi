@@ -1,16 +1,19 @@
+'use strict';
+
 const mongoose = require('mongoose');
-const LoanRequest = require('../models/LoanRequest');
-const LenderAd = require('../models/LenderAd');
 const { ethers } = require('ethers');
 const fs = require('fs');
 const path = require('path');
 
-// Setup Contract Context
+const LoanRequest = require('../models/LoanRequest');
+const LenderAd = require('../models/LenderAd');
+const logger = require('../utils/logger');
+
+// ABI & addresses (loaded once at module init)
 const _factoryAbi = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/LoanAgreementFactory.json'), 'utf8'));
 const factoryAbi = Array.isArray(_factoryAbi) ? _factoryAbi : _factoryAbi.abi;
 const backendAddresses = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/addresses.json'), 'utf8'));
 
-// Initialize Backend Signer
 function getAutomationSigner() {
     const rpcUrl = process.env.RPC_URL || 'https://ethereum-sepolia-rpc.publicnode.com';
     const provider = new ethers.JsonRpcProvider(rpcUrl);
@@ -23,13 +26,12 @@ function getAutomationSigner() {
  * Triggers the matching engine. Safe to call concurrently; uses MongoDB Transactions.
  */
 async function runMatchingEngine() {
-    console.log('[MatchingEngine] 🔍 Waking up to find matches...');
+    logger.info('MatchingEngine: searching for matches');
 
     const session = await mongoose.startSession();
     session.startTransaction();
 
     try {
-        // 1. Find all active Borrower Ads (pending loans)
         const pendingBorrowers = await LoanRequest.find({
             status: 'Pending',
             isActive: true
@@ -41,7 +43,6 @@ async function runMatchingEngine() {
             return;
         }
 
-        // 2. Find all active Lender Ads
         const activeLenders = await LenderAd.find({
             isActive: true,
             amountAvailable: { $gt: 0 }
@@ -53,28 +54,29 @@ async function runMatchingEngine() {
             return;
         }
 
-        // 3. Simple Greedy Matcher
-        let matchedPairs = [];
+        // Simple Greedy Matcher
+        const matchedPairs = [];
 
         for (const b of pendingBorrowers) {
-            if (!b.isActive) continue; // Skip if matched in an earlier iteration this loop
+            if (!b.isActive) continue;
 
             for (const l of activeLenders) {
                 if (!l.isActive) continue;
 
-                // Match Criteria
                 if (
                     b.loanMode === l.loanMode &&
                     l.amountAvailable >= b.amountRequested &&
                     b.interestRate >= l.minInterestRate &&
                     b.durationMonths <= l.maxDuration
                 ) {
-                    console.log(`[MatchingEngine] 🤝 MATCH FOUND! Borrower: ${b.borrower.walletAddress} <-> Lender: ${l.lenderAddress}`);
+                    logger.info('Match found', {
+                        borrower: b.borrower.walletAddress,
+                        lender: l.lenderAddress
+                    });
 
-                    // Lock states
                     b.isActive = false;
                     b.status = 'Funded';
-                    // Temporarily mock lender ID if needed, or query it
+
                     const lenderUser = await mongoose.model('User').findOne({ walletAddress: l.lenderAddress }).session(session);
                     if (lenderUser) {
                         b.lender = lenderUser._id;
@@ -85,13 +87,13 @@ async function runMatchingEngine() {
                         l.isActive = false;
                     }
 
-                    b.insuranceActivated = true; // Auto-activate insurance for factory deployed loans
+                    b.insuranceActivated = true;
 
                     await b.save({ session });
                     await l.save({ session });
 
                     matchedPairs.push({ borrowerReq: b, lenderAd: l });
-                    break; // Move to next borrower Ad
+                    break;
                 }
             }
         }
@@ -99,17 +101,16 @@ async function runMatchingEngine() {
         await session.commitTransaction();
         session.endSession();
 
-        // 4. Post-Transaction: Execute On-Chain Deployments
         if (matchedPairs.length > 0) {
             await executeOnChainMatches(matchedPairs);
         } else {
-            console.log('[MatchingEngine] 💨 No valid matches found this cycle.');
+            logger.debug('MatchingEngine: no valid matches this cycle');
         }
 
     } catch (error) {
         await session.abortTransaction();
         session.endSession();
-        console.error('[MatchingEngine] ❌ Critical Error during matching:', error);
+        logger.error('MatchingEngine critical error', { error: error.message });
     }
 }
 
@@ -120,7 +121,7 @@ async function executeOnChainMatches(pairs) {
     try {
         signer = getAutomationSigner();
     } catch (err) {
-        console.error('[MatchingEngine] ⚠️ Cannot execute on-chain:', err.message);
+        logger.error('MatchingEngine: cannot get signer for on-chain execution', { error: err.message });
         return;
     }
 
@@ -129,14 +130,12 @@ async function executeOnChainMatches(pairs) {
 
     for (const pair of pairs) {
         const { borrowerReq: b, lenderAd: l } = pair;
-        console.log(`[MatchingEngine] ⚡ Executing match on-chain for Loan ${b._id}...`);
+        logger.info('Executing match on-chain', { loanId: b._id.toString() });
 
         try {
-            // mode: 0 = ETH, 1 = ERC20
             const decimals = b.loanMode === 0 ? 18 : 6;
             const principalBn = ethers.parseUnits(b.amountRequested.toString(), decimals);
 
-            // Compute totalRepayment = principal * (1 + interestRate/100)
             const interestDecimal = b.interestRate / 100;
             const totalFactor = 1 + interestDecimal;
             const totalRepaymentRaw = b.amountRequested * totalFactor;
@@ -144,15 +143,14 @@ async function executeOnChainMatches(pairs) {
 
             let valueToSend = 0n;
             if (b.loanMode === 0) {
-                valueToSend = principalBn; // Backend proxies the ETH
+                valueToSend = principalBn;
             }
 
-            console.log(JSON.stringify({
-                event: 'LoanMatched',
+            logger.info('Loan matched', {
                 borrower: b.borrower.walletAddress,
                 lender: l.lenderAddress,
                 mode: b.loanMode === 0 ? 'ETH' : 'ERC20'
-            }));
+            });
 
             const tx = await factory.deployMatchedLoan(
                 b.borrower.walletAddress,
@@ -164,7 +162,7 @@ async function executeOnChainMatches(pairs) {
                 { value: valueToSend }
             );
 
-            console.log(`[MatchingEngine] ⏳ Waiting for confirmation (Tx: ${tx.hash})...`);
+            logger.info('Waiting for confirmation', { txHash: tx.hash });
             const receipt = await tx.wait();
 
             // Find the agreementAddress from the LoanFunded event
@@ -174,27 +172,23 @@ async function executeOnChainMatches(pairs) {
             for (const log of receipt.logs) {
                 if (log.topics[0] === eventTopic) {
                     const parsed = factory.interface.parseLog(log);
-                    agreementAddress = parsed.args[2]; // arg index 2 is agreementAddress
+                    agreementAddress = parsed.args[2];
                     break;
                 }
             }
 
-            console.log(JSON.stringify({
-                event: 'LoanDeployed',
+            logger.info('Loan deployed', {
                 contract: agreementAddress,
                 mode: b.loanMode === 0 ? 'ETH' : 'ERC20'
-            }));
+            });
 
-            // Sync DB with real contract hash mapping
             b.simulatedSmartContractId = agreementAddress;
             b.fundingTxHash = tx.hash;
             b.onChainProcessed = true;
             await b.save();
 
         } catch (err) {
-            console.error(`[MatchingEngine] ❌ On-chain execution failed for loan ${b._id}:`, err);
-            // Reverse the off-chain match if blockchain failed?
-            // For hackathon: just log it. The cron will retry missing onChainProcessed=false later.
+            logger.error('On-chain execution failed', { loanId: b._id.toString(), error: err.message });
         }
     }
 }

@@ -46,8 +46,8 @@ const userSchema = new mongoose.Schema({
     trustScore: {
         type: Number,
         default: 300,
-        min: 300,
-        max: 900
+        min: 0,
+        max: 1000
     },
     completedLoans: {
         type: Number,
@@ -61,15 +61,7 @@ const userSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
-    trustHistory: [{
-        action: String,
-        points: Number,
-        newScore: Number,
-        timestamp: {
-            type: Date,
-            default: Date.now
-        }
-    }],
+    // NOTE: trustHistory was removed. Use the TrustScoreHistory collection instead.
     hasClaimedFaucet: {
         type: Boolean,
         default: false

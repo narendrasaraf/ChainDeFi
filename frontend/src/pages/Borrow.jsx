@@ -11,6 +11,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { checkIdentityOwnership, parseBlockchainError } from '../blockchainService';
 import addresses from '../contracts/addresses.json';
+import { logger } from '../utils/logger';
 import _factoryJson from '../contracts/LoanAgreementFactory.json';
 import _usdtJson from '../contracts/MockUSDT.json';
 
@@ -24,28 +25,26 @@ const TrustScoreBanner = ({ trustScore, completedLoans }) => {
     const isEligible = completedLoans >= 1 && trustScore >= ETH_THRESHOLD;
 
     const getTier = (score) => {
-        if (score >= 850) return { label: 'Prime', color: '#7C3AED', bg: '#FAF5FF', border: '#DDD6FE' };
-        if (score >= 700) return { label: 'Trusted', color: '#0D9488', bg: '#F0FDFA', border: '#99F6E4' };
-        if (score >= 500) return { label: 'Building Credit', color: '#2563EB', bg: '#EFF6FF', border: '#BFDBFE' };
-        return { label: 'New Borrower', color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0' };
+        if (score >= 850) return { label: 'Prime', className: 'bg-[var(--card-purple-bg)] text-purple-700 dark:text-purple-400 border border-[var(--card-purple-border)]' };
+        if (score >= 700) return { label: 'Trusted', className: 'bg-[var(--card-teal-bg)] text-teal-700 dark:text-teal-400 border border-[var(--card-teal-border)]' };
+        if (score >= 500) return { label: 'Building Credit', className: 'bg-[var(--card-blue-bg)] text-brand-accent border border-[var(--card-blue-border)]' };
+        return { label: 'New Borrower', className: 'bg-slate-50 dark:bg-slate-800 text-text-secondary border border-border' };
     };
 
     const tier = getTier(trustScore);
 
     return (
-        <div className="premium-card !p-6 md:!p-8 mb-8" style={{ borderLeft: '4px solid #2563EB' }}>
+        <div className="premium-card !p-6 md:!p-8 mb-8 border-l-4 border-l-brand-accent">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
                 <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0"
-                        style={{ backgroundColor: '#EFF6FF' }}>
-                        <FiAward size={26} style={{ color: '#2563EB' }} />
+                    <div className="w-14 h-14 rounded-2xl flex items-center justify-center flex-shrink-0 bg-blue-50 dark:bg-blue-950/20">
+                        <FiAward size={26} className="text-brand-accent" />
                     </div>
                     <div>
                         <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">Trust Score</p>
                         <div className="flex items-center gap-3">
                             <span className="text-3xl font-bold text-text-primary">{trustScore}</span>
-                            <span className="px-2.5 py-1 rounded-full text-xs font-semibold"
-                                style={{ backgroundColor: tier.bg, color: tier.color, border: `1px solid ${tier.border}` }}>
+                            <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${tier.className}`}>
                                 {tier.label}
                             </span>
                         </div>
@@ -57,16 +56,15 @@ const TrustScoreBanner = ({ trustScore, completedLoans }) => {
                         <p className="text-xs font-semibold text-text-secondary">ETH Unlock Progress</p>
                         <p className="text-xs text-text-secondary font-medium">{trustScore} / {ETH_THRESHOLD}</p>
                     </div>
-                    <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: '#E2E8F0' }}>
+                    <div className="h-2 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                         <div
-                            className="h-full rounded-full transition-all duration-700"
+                            className={`h-full rounded-full transition-all duration-700 ${isEligible ? 'bg-success' : 'bg-brand-accent'}`}
                             style={{
-                                width: `${progress}%`,
-                                backgroundColor: isEligible ? '#16A34A' : '#2563EB'
+                                width: `${progress}%`
                             }}
                         />
                     </div>
-                    <p className="text-xs font-medium mt-1.5" style={{ color: isEligible ? '#16A34A' : '#64748B' }}>
+                    <p className={`text-xs font-medium mt-1.5 ${isEligible ? 'text-success' : 'text-text-secondary'}`}>
                         {isEligible ? '🔓 ETH Mode Unlocked' : `${ETH_THRESHOLD - trustScore} pts to unlock ETH mode`}
                     </p>
                 </div>
@@ -81,12 +79,16 @@ const TrustScoreBanner = ({ trustScore, completedLoans }) => {
 };
 
 // ─── Loan Request Form ──────────────────────────────────────────────────────
-const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore, completedLoans }) => {
+const LoanRequestForm = ({ walletClient, userProfile, trustScore, completedLoans }) => {
+    const { address } = useAccount();
     const [principal, setPrincipal] = useState('');
     const [totalRepayment, setTotalRepayment] = useState('');
     const [duration, setDuration] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
+
+    const hasMismatch = userProfile?.walletAddress && address &&
+        userProfile.walletAddress.toLowerCase() !== address.toLowerCase();
 
     const canUseEth = completedLoans >= 1 && trustScore >= 700;
     const [loanMode, setLoanMode] = useState(1);
@@ -101,7 +103,7 @@ const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore,
                     const token = new ethers.Contract(addresses.mockUSDT, usdtAbi, provider);
                     setTokenSymbol(await token.symbol());
                     setTokenDecimals(Number(await token.decimals()));
-                } catch (e) {
+                } catch {
                     setTokenSymbol("tUSDT");
                     setTokenDecimals(6);
                 }
@@ -172,10 +174,10 @@ const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore,
                 });
                 if (event) {
                     onChainId = factory.interface.parseLog(event).args.id.toString();
-                    console.log("[Borrow] Captured On-Chain ID:", onChainId);
+                    logger.info("Captured On-Chain ID", { onChainId });
                 }
             } catch (e) {
-                console.error("Failed to parse event:", e);
+                logger.error("Failed to parse event", e);
             }
 
             toast.loading('Syncing with protocol...', { id: tid });
@@ -202,10 +204,10 @@ const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore,
     };
 
     return (
-        <div className="premium-card" style={{ borderLeft: '4px solid #2563EB' }}>
+        <div className="premium-card border-l-4 border-l-brand-accent">
             <div className="flex items-center gap-3 mb-6">
-                <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: '#EFF6FF' }}>
-                    <FiSend size={18} style={{ color: '#2563EB' }} />
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-blue-50 dark:bg-blue-950/20">
+                    <FiSend size={18} className="text-brand-accent" />
                 </div>
                 <div>
                     <h3 className="text-lg font-semibold text-text-primary">Post Loan Request</h3>
@@ -214,45 +216,47 @@ const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore,
             </div>
 
             {!hasFactory && (
-                <div className="flex items-center gap-3 p-3.5 rounded-xl mb-5" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA' }}>
-                    <FiAlertCircle style={{ color: '#DC2626' }} className="flex-shrink-0" />
-                    <p className="text-xs font-medium" style={{ color: '#DC2626' }}>
-                        Factory not deployed. Run: <code className="font-mono">npx hardhat run scripts/deployFactory.js --network sepolia</code>
+                <div className="flex items-center gap-3 p-3.5 rounded-xl mb-5 bg-[var(--card-red-bg)] border border-[var(--card-red-border)] text-danger">
+                    <FiAlertCircle className="flex-shrink-0 text-danger" />
+                    <p className="text-xs font-medium text-danger">
+                        Factory not deployed. Run: <code className="font-mono bg-bg-primary text-danger px-1.5 py-0.5 rounded border border-[var(--card-red-border)]">npx hardhat run scripts/deployFactory.js --network sepolia</code>
                     </p>
                 </div>
             )}
 
             {submitted && (
-                <div className="flex items-center gap-3 p-3.5 rounded-xl mb-5" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                    <FiCheckCircle style={{ color: '#16A34A' }} className="flex-shrink-0" />
-                    <p className="text-xs font-medium" style={{ color: '#16A34A' }}>Ad posted. Visit the Lender marketplace to see it live.</p>
+                <div className="flex items-center gap-3 p-3.5 rounded-xl mb-5 bg-[var(--card-green-bg)] border border-[var(--card-green-border)] text-success">
+                    <FiCheckCircle className="flex-shrink-0 text-success" />
+                    <p className="text-xs font-medium text-success">Ad posted. Visit the Lender marketplace to see it live.</p>
                 </div>
             )}
 
             {/* Mode Selector */}
-            <div className="flex rounded-xl p-1 mb-5" style={{ backgroundColor: '#F1F5F9', border: '1px solid #E2E8F0' }}>
+            <div className="flex rounded-xl p-1 mb-5 bg-slate-100 dark:bg-slate-800 border border-border">
                 <button type="button" onClick={() => setLoanMode(1)}
-                    className="flex-1 py-2.5 text-xs font-semibold rounded-lg transition-all"
-                    style={loanMode === 1
-                        ? { backgroundColor: '#FFFFFF', color: '#1E293B', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
-                        : { color: '#64748B' }}>
+                    className={`flex-1 py-2.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                        loanMode === 1
+                            ? 'bg-bg-primary text-text-primary shadow-premium'
+                            : 'text-text-secondary hover:text-text-primary'
+                    }`}>
                     ERC20 {tokenSymbol !== '...' ? `(${tokenSymbol})` : ''}
                 </button>
                 <button type="button"
                     onClick={() => { if (canUseEth) setLoanMode(0); }}
                     disabled={!canUseEth}
-                    className={`flex-1 py-2.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed`}
-                    style={loanMode === 0
-                        ? { backgroundColor: '#FFFFFF', color: '#1E293B', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
-                        : { color: '#64748B' }}>
+                    className={`flex-1 py-2.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                        loanMode === 0
+                            ? 'bg-bg-primary text-text-primary shadow-premium'
+                            : 'text-text-secondary hover:text-text-primary'
+                    }`}>
                     {canUseEth ? <FiUnlock size={11} /> : <FiLock size={11} />} ETH
                 </button>
             </div>
 
             {!canUseEth && (
-                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5" style={{ backgroundColor: '#FFFBEB', border: '1px solid #FDE68A' }}>
-                    <FiLock className="flex-shrink-0 mt-0.5" size={13} style={{ color: '#D97706' }} />
-                    <p className="text-xs font-medium leading-relaxed" style={{ color: '#92400E' }}>
+                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5 bg-[var(--card-amber-bg)] border border-[var(--card-amber-border)] text-warning">
+                    <FiLock className="flex-shrink-0 mt-0.5 text-warning" size={13} />
+                    <p className="text-xs font-medium leading-relaxed text-amber-800 dark:text-amber-300">
                         {completedLoans === 0
                             ? <>First loan must use <strong>ERC20</strong> (autopay mandatory). Complete it to unlock ETH mode.</>
                             : <>Unlock ETH loans at Trust Score <strong>700</strong>. Your score: <strong>{trustScore}</strong> ({700 - trustScore} more needed).</>
@@ -262,71 +266,84 @@ const LoanRequestForm = ({ walletAddress, walletClient, userProfile, trustScore,
             )}
 
             {loanMode === 0 ? (
-                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5" style={{ backgroundColor: '#FFFBEB', border: '1px solid #FDE68A' }}>
-                    <FiAlertCircle className="flex-shrink-0 mt-0.5" style={{ color: '#D97706' }} />
-                    <p className="text-xs font-medium" style={{ color: '#92400E' }}>Automatic repayment not available for ETH loans. You must trigger payments manually each month.</p>
+                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5 bg-[var(--card-amber-bg)] border border-[var(--card-amber-border)] text-warning">
+                    <FiAlertCircle className="flex-shrink-0 mt-0.5 text-warning" />
+                    <p className="text-xs font-medium text-amber-800 dark:text-amber-300">Automatic repayment not available for ETH loans. You must trigger payments manually each month.</p>
                 </div>
             ) : (
-                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-                    <FiCheckCircle className="flex-shrink-0 mt-0.5" style={{ color: '#16A34A' }} />
-                    <p className="text-xs font-medium" style={{ color: '#166534' }}>Automatic repayment enabled via ERC20 approval. Installments are processed automatically.</p>
+                <div className="flex items-start gap-3 p-3.5 rounded-xl mb-5 bg-[var(--card-green-bg)] border border-[var(--card-green-border)] text-success">
+                    <FiCheckCircle className="flex-shrink-0 mt-0.5 text-success" />
+                    <p className="text-xs font-medium text-green-700 dark:text-green-400">Automatic repayment enabled via ERC20 approval. Installments are processed automatically.</p>
                 </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                     <div>
-                        <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
+                        <label htmlFor="principal" className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
                             Principal ({loanMode === 0 ? 'ETH' : tokenSymbol}) — Amount you need
                         </label>
-                        <input type="number" value={principal} onChange={e => setPrincipal(e.target.value)}
+                        <input id="principal" type="number" value={principal} onChange={e => setPrincipal(e.target.value)}
                             required min="0.000001" step="any" placeholder="0.500"
                             className="form-input font-mono text-lg" />
                     </div>
                     <div>
-                        <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
+                        <label htmlFor="totalRepayment" className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
                             Total Repayment ({loanMode === 0 ? 'ETH' : tokenSymbol}) — You pay back
                         </label>
-                        <input type="number" value={totalRepayment} onChange={e => setTotalRepayment(e.target.value)}
+                        <input id="totalRepayment" type="number" value={totalRepayment} onChange={e => setTotalRepayment(e.target.value)}
                             required min="0.000001" step="any" placeholder="0.600"
                             className="form-input font-mono text-lg" />
                     </div>
                 </div>
 
                 <div>
-                    <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Duration (Months) — 1 to 36</label>
-                    <input type="number" value={duration} onChange={e => setDuration(e.target.value)}
+                    <label htmlFor="duration" className="block text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">Duration (Months) — 1 to 36</label>
+                    <input id="duration" type="number" value={duration} onChange={e => setDuration(e.target.value)}
                         required min="1" max="36" step="1" placeholder="2"
                         className="form-input text-lg" />
                 </div>
 
                 {monthlyPayment && impliedAPR && (
-                    <div className="rounded-xl p-5 grid grid-cols-3 gap-4 text-center"
-                        style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                    <div className="rounded-xl p-5 grid grid-cols-3 gap-4 text-center bg-card-bg border border-border">
                         <div>
                             <p className="text-xs text-text-secondary font-semibold uppercase tracking-wider mb-1">Monthly</p>
                             <p className="text-text-primary font-bold text-sm">{monthlyPayment} <span className="text-text-secondary text-xs font-normal">{loanMode === 0 ? 'ETH' : tokenSymbol}</span></p>
                         </div>
                         <div>
                             <p className="text-xs text-text-secondary font-semibold uppercase tracking-wider mb-1">Implied APR</p>
-                            <p className="font-bold text-sm" style={{ color: '#2563EB' }}>{impliedAPR}%</p>
+                            <p className="font-bold text-sm text-brand-accent">{impliedAPR}%</p>
                         </div>
                         <div>
                             <p className="text-xs text-text-secondary font-semibold uppercase tracking-wider mb-1">Insurance</p>
-                            <p className="font-bold text-sm" style={{ color: '#0D9488' }}>0.01 <span className="text-text-secondary text-xs font-normal">{loanMode === 0 ? 'ETH' : tokenSymbol}</span></p>
+                            <p className="font-bold text-sm text-teal-600 dark:text-teal-400">0.01 <span className="text-text-secondary text-xs font-normal">{loanMode === 0 ? 'ETH' : tokenSymbol}</span></p>
                         </div>
                     </div>
                 )}
 
-                <div className="flex items-start gap-3 p-3.5 rounded-xl" style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-                    <FiInfo className="flex-shrink-0 mt-0.5" size={14} style={{ color: '#64748B' }} />
+                {hasMismatch && (
+                    <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[var(--card-amber-bg)] border border-[var(--card-amber-border)] text-warning">
+                        <FiAlertCircle className="flex-shrink-0 mt-0.5 text-warning" />
+                        <p className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                            Wallet Address Mismatch: Connected wallet ({address.slice(0, 6)}...{address.slice(-4)}) does not match your registered profile wallet ({userProfile?.walletAddress?.slice(0, 6)}...{userProfile?.walletAddress?.slice(-4)}). Please switch accounts in your browser wallet extension before transacting.
+                        </p>
+                    </div>
+                )}
+
+                <div className="flex items-start gap-3 p-3.5 rounded-xl bg-card-bg border border-border">
+                    <FiInfo className="flex-shrink-0 mt-0.5 text-text-secondary" size={14} />
                     <p className="text-xs text-text-secondary leading-relaxed">
                         Once a lender funds your request, a smart contract is deployed and principal is transferred to your wallet. A total of <strong className="text-text-primary">0.01 {loanMode === 0 ? 'ETH' : tokenSymbol} insurance fee</strong> is distributed across installments.
                     </p>
                 </div>
 
-                <button type="submit" disabled={submitting || !hasFactory} className="btn-primary w-full !py-4">
-                    {submitting ? <><FiLoader className="animate-spin" size={16} /> Broadcasting...</> : <><FiSend size={15} /> Post Loan Request On-Chain</>}
+                <button type="submit" disabled={submitting || !hasFactory || hasMismatch} className="btn-primary w-full !py-4 disabled:opacity-50 disabled:cursor-not-allowed">
+                    {hasMismatch 
+                        ? "Mismatched Wallet Address" 
+                        : submitting 
+                            ? <><FiLoader className="animate-spin" size={16} /> Broadcasting...</> 
+                            : <><FiSend size={15} /> Post Loan Request On-Chain</>
+                    }
                 </button>
             </form>
         </div>
@@ -354,7 +371,7 @@ const Borrow = () => {
                 if (res.data.success) {
                     setTrustData({ trustScore: res.data.data.trustScore ?? 300, completedLoans: res.data.data.completedLoans ?? 0 });
                 }
-            } catch (err) {
+            } catch {
                 setTrustData({ trustScore: userProfile.trustScore ?? 300, completedLoans: userProfile.completedLoans ?? 0 });
             } finally {
                 setTrustLoading(false);
@@ -371,7 +388,7 @@ const Borrow = () => {
                 const provider = walletClient ? new ethers.BrowserProvider(walletClient.transport) : null;
                 const verified = await checkIdentityOwnership(walletAddress, provider);
                 setIsVerified(verified);
-            } catch (err) {
+            } catch {
                 setIsVerified(false);
             } finally {
                 setChecking(false);
@@ -384,28 +401,27 @@ const Borrow = () => {
         <div className="space-y-6 md:space-y-8 p-1">
             <header>
                 <h1 className="text-2xl md:text-3xl font-bold text-text-primary flex items-center gap-3">
-                    <FiTrendingUp style={{ color: '#2563EB' }} /> Borrow Capital
+                    <FiTrendingUp className="text-brand-accent" /> Borrow Capital
                 </h1>
                 <p className="text-sm text-text-secondary mt-1">Post a loan request — lenders fund directly to your wallet.</p>
             </header>
 
             {checking && (
                 <div className="premium-card flex flex-col items-center justify-center gap-3 py-14">
-                    <FiLoader size={28} className="animate-spin" style={{ color: '#2563EB' }} />
+                    <FiLoader size={28} className="animate-spin text-brand-accent" />
                     <p className="text-sm text-text-secondary font-medium">Verifying identity on-chain...</p>
                 </div>
             )}
 
             {!checking && !isVerified && (
-                <div className="premium-card" style={{ borderLeft: '4px solid #2563EB' }}>
+                <div className="premium-card border-l-4 border-l-brand-accent">
                     <p className="text-sm md:text-base text-text-secondary mb-8 font-medium leading-relaxed max-w-2xl">
                         Access capital using your on-chain reputation score. No centralized credit checks, no hidden fees.
                     </p>
-                    <div className="rounded-2xl p-8 md:p-10" style={{ border: '2px dashed #E2E8F0' }}>
+                    <div className="rounded-2xl p-8 md:p-10 border-2 border-dashed border-border">
                         <div className="flex flex-col md:flex-row md:items-center gap-6">
-                            <div className="w-16 h-16 rounded-2xl flex items-center justify-center flex-shrink-0"
-                                style={{ backgroundColor: '#EFF6FF' }}>
-                                <FiShield size={36} style={{ color: '#2563EB' }} />
+                            <div className="w-16 h-16 rounded-2xl flex items-center justify-center flex-shrink-0 bg-blue-50 dark:bg-blue-950/20">
+                                <FiShield size={36} className="text-brand-accent" />
                             </div>
                             <div className="flex-1">
                                 <h3 className="text-xl font-bold text-text-primary mb-1">Initialize Credit Profile</h3>
@@ -414,7 +430,7 @@ const Borrow = () => {
                                 </p>
                             </div>
                         </div>
-                        <div className="mt-8 pt-6 flex justify-end" style={{ borderTop: '1px solid #E2E8F0' }}>
+                        <div className="mt-8 pt-6 flex justify-end border-t border-border">
                             <button onClick={() => navigate('/onboarding')} className="btn-primary !px-8 !py-3">
                                 Get Verified & Mint NFT <FiArrowRight size={16} />
                             </button>
