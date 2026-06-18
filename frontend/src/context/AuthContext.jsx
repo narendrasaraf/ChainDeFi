@@ -87,6 +87,24 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    const firebaseLogin = async (idToken) => {
+        try {
+            setLoading(true);
+            const response = await api.post('/users/firebase-login', { idToken });
+            if (response.data.success) {
+                const data = response.data.data;
+                setUserProfile(data);
+                localStorage.setItem('userInfo', JSON.stringify(data));
+                return { success: true, user: data };
+            }
+        } catch (error) {
+            logger.error("Firebase login failed", error);
+            return { success: false, message: error.response?.data?.message || 'Firebase login failed' };
+        } finally {
+            setLoading(false);
+        }
+    };
+
     const walletLogin = async (walletAddress, signature) => {
         try {
             setLoading(true);
@@ -181,6 +199,7 @@ export const AuthProvider = ({ children }) => {
             loading,
             isAuthenticated: !!userProfile,
             login,
+            firebaseLogin,
             walletLogin,
             register,
             logout,

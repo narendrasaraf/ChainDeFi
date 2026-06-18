@@ -14,6 +14,7 @@ import Profile from "./pages/Profile";
 import LandingPage from "./pages/LandingPage";
 import SignIn from "./pages/SignIn";
 import Signup from "./pages/Signup";
+import AuthCallback from "./pages/AuthCallback";
 import HowItWorks from "./pages/HowItWorks";
 import LivenessVerification from "./pages/LivenessVerification";
 import { useAuth } from "./context/AuthContext";
@@ -94,6 +95,7 @@ function App() {
           />
           <Route path="/signin" element={<SignIn />} />
           <Route path="/signup" element={<Signup />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/how-it-works" element={<><Navbar /><HowItWorks /></>} />
 
           {/* Steps & Onboarding */}

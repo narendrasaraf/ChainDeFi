@@ -10,6 +10,7 @@ const logger = require('./logger/logger');
 const { connectDB, connectRedis } = require('./config/db');
 const container = require('./config/container');
 const errorHandler = require('./middleware/errorHandler');
+const { initializeFirebaseAdmin } = require('./config/firebaseAdmin');
 
 // Route modules
 const userRoutes = require('./routes/userRoutes');
@@ -22,6 +23,7 @@ const chatRoutes = require('./routes/chatRoutes');
 // Initialize data stores
 connectDB();
 connectRedis();
+initializeFirebaseAdmin();
 
 // Initialize blockchain services & jobs via container
 container.blockchainService.connectProvider();
@@ -74,7 +76,7 @@ app.use((_req, res) => {
 app.use(errorHandler);
 
 app.listen(port, () => {
-    logger.info('Server started', { port });
+    logger.info('Server loaded successfully', { port });
 });
 
 module.exports = app;

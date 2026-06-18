@@ -8,6 +8,7 @@ class UserController {
         this.getWalletNonce = this.getWalletNonce.bind(this);
         this.walletLogin = this.walletLogin.bind(this);
         this.loginUser = this.loginUser.bind(this);
+        this.firebaseLogin = this.firebaseLogin.bind(this);
         this.updateUserRole = this.updateUserRole.bind(this);
         this.verifyKyc = this.verifyKyc.bind(this);
         this.checkLiveliness = this.checkLiveliness.bind(this);
@@ -71,6 +72,22 @@ class UserController {
                 return res.status(400).json({ success: false, message: 'Email and password required' });
             }
             const data = await this.userService.loginUser(email, password);
+            res.json({
+                success: true,
+                data
+            });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    async firebaseLogin(req, res, next) {
+        try {
+            const { idToken } = req.body;
+            if (!idToken) {
+                return res.status(400).json({ success: false, message: 'Firebase ID token is required' });
+            }
+            const data = await this.userService.firebaseLogin(idToken);
             res.json({
                 success: true,
                 data

@@ -18,6 +18,7 @@ const auth = protect(userRepository);
 // Traditional Auth Flow
 router.post('/register', validateSignup, userController.registerUser);
 router.post('/login', userController.loginUser);
+router.post('/firebase-login', userController.firebaseLogin);
 router.post('/wallet-nonce', validateWalletNonce, userController.getWalletNonce);
 router.post('/wallet-login', validateWalletLogin, userController.walletLogin);
 

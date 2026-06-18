@@ -1,12 +1,13 @@
 'use strict';
 
-import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-// eslint-disable-next-line no-unused-vars
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+/* eslint-disable-next-line no-unused-vars */
 import { motion } from 'framer-motion';
-import { FiMail, FiLock, FiLoader, FiArrowLeft, FiShield, FiArrowRight, FiCheckCircle, FiKey } from 'react-icons/fi';
+import { FiMail, FiLoader, FiArrowLeft, FiShield, FiKey } from 'react-icons/fi';
 import { useAuth } from '../context/AuthContext';
 import { checkIdentityOwnership } from '../blockchainService';
+import { auth, sendSignInLinkToEmail } from '../config/firebase';
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import { logger } from '../utils/logger';
@@ -15,88 +16,36 @@ import { useAccount, useSignMessage } from 'wagmi';
 
 const SignIn = () => {
     const navigate = useNavigate();
-    const { login, walletLogin, userProfile } = useAuth();
+    const { walletLogin, userProfile } = useAuth();
     const { address: connectedAddress, isConnected: isWalletConnected } = useAccount();
     const { signMessageAsync } = useSignMessage();
 
     const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [otp, setOtp] = useState('');
-    const [showOTP, setShowOTP] = useState(false);
-    const [emailVerified, setEmailVerified] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [resendCooldown, setResendCooldown] = useState(0);
+    const [linkSent, setLinkSent] = useState(false);
     const [signingWallet, setSigningWallet] = useState(false);
 
-    // Cooldown timer logic
-    useEffect(() => {
-        let timer;
-        if (resendCooldown > 0) {
-            timer = setInterval(() => {
-                setResendCooldown(prev => prev - 1);
-            }, 1000);
-        }
-        return () => clearInterval(timer);
-    }, [resendCooldown]);
-
-    const handleSendOTP = async () => {
+    const handleSendMagicLink = async (e) => {
+        e.preventDefault();
         if (!email) return toast.error('Enter email first');
+        
         setLoading(true);
-        const tid = toast.loading('Sending security code...');
-        try {
-            const response = await axios.post(`${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/auth/send-otp`, { email });
-            if (response.data.success) {
-                toast.success('OTP sent to your email', { id: tid });
-                setShowOTP(true);
-                setResendCooldown(30);
-            } else {
-                toast.error(response.data.message || 'Failed to send OTP', { id: tid });
-            }
-        } catch (err) {
-            toast.error(err.response?.data?.message || 'Service unavailable. Try again.', { id: tid });
-        } finally {
-            setLoading(false);
-        }
-    };
+        const tid = toast.loading('Generating secure authorization link...');
+        
+        const actionCodeSettings = {
+            url: `${window.location.origin}/auth/callback`,
+            handleCodeInApp: true,
+        };
 
-    const handleVerifyOTP = async () => {
-        if (otp.length !== 6) return toast.error('Enter 6-digit code');
-        setLoading(true);
-        const tid = toast.loading('Verifying code...');
         try {
-            const response = await axios.post(`${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/auth/verify-otp`, { email, otp });
-            if (response.data.verified) {
-                toast.success('Email verified successfully!', { id: tid });
-                setEmailVerified(true);
-            } else {
-                toast.error(response.data.message || 'Invalid code', { id: tid });
-            }
+            await sendSignInLinkToEmail(auth, email, actionCodeSettings);
+            // Cache email to prevent session hijacking in the callback route
+            window.localStorage.setItem('emailForSignIn', email);
+            setLinkSent(true);
+            toast.success('Magic sign-in link sent to your email!', { id: tid });
         } catch (err) {
-            toast.error(err.response?.data?.message || 'Verification failed', { id: tid });
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleLogin = async (e) => {
-        if (e) e.preventDefault();
-        if (!emailVerified) {
-            return toast.error('Please verify your email with OTP first.');
-        }
-
-        setLoading(true);
-        const tid = toast.loading('Signing you in...');
-        try {
-            const result = await login(email, password);
-            if (result.success) {
-                toast.success('Signed in successfully!', { id: tid });
-                handlePostAuthRedirect(result.user);
-            } else {
-                toast.error(result.message || 'Login failed', { id: tid });
-            }
-        } catch (err) {
-            logger.error('Email signin request failed', err);
-            toast.error('Connection error.', { id: tid });
+            logger.error('Failed to send magic link', err);
+            toast.error(err.message || 'Service unavailable. Try again.', { id: tid });
         } finally {
             setLoading(false);
         }
@@ -187,118 +136,62 @@ const SignIn = () => {
                     <div className="w-14 h-14 rounded-2xl flex items-center justify-center mx-auto mb-5 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
                         <FiShield size={24} className="text-brand-accent" />
                     </div>
-                    <h2 className="text-2xl font-bold mb-1.5">Welcome back</h2>
-                    <p className="text-sm text-text-secondary">Sign in to your PanCred account</p>
+                    <h2 className="text-2xl font-bold mb-1.5">Welcome to PanCred</h2>
+                    <p className="text-sm text-text-secondary">Passwordless sign in &amp; registry</p>
                 </div>
 
                 {/* Form Card */}
                 <div className="rounded-2xl p-7 md:p-8 bg-card-bg border border-border shadow-premium">
-                    <form onSubmit={handleLogin} className="space-y-5">
-                        <div className="space-y-4">
-                            {/* Email */}
-                            <div>
-                                <label htmlFor="email" className="block text-sm font-medium mb-1.5">Email Address</label>
-                                <div className="relative">
-                                    <FiMail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary" size={16} />
-                                    <input
-                                        id="email"
-                                        type="email"
-                                        required
-                                        disabled={emailVerified}
-                                        className="form-input pl-10"
-                                        placeholder="you@example.com"
-                                        value={email}
-                                        onChange={(e) => setEmail(e.target.value)}
-                                    />
-                                </div>
+                    {linkSent ? (
+                        <div className="text-center space-y-4 py-4">
+                            <div className="w-16 h-16 bg-blue-500/10 text-brand-accent rounded-full flex items-center justify-center mb-2 mx-auto animate-bounce">
+                                📧
                             </div>
-
-                            {/* Password */}
-                            <div>
-                                <label htmlFor="password" className="block text-sm font-medium mb-1.5">Password</label>
-                                <div className="relative">
-                                    <FiLock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary" size={16} />
-                                    <input
-                                        id="password"
-                                        type="password"
-                                        required
-                                        className="form-input pl-10"
-                                        placeholder="••••••••"
-                                        value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
-                                    />
-                                </div>
-                            </div>
-
-                            {!showOTP && !emailVerified && (
-                                <button
-                                    type="button"
-                                    onClick={handleSendOTP}
-                                    disabled={loading}
-                                    className="btn-primary w-full cursor-pointer"
-                                >
-                                    {loading ? <FiLoader className="animate-spin" size={16} /> : <><FiKey size={16} /> Send Verification Code</>}
-                                </button>
-                            )}
+                            <h3 className="text-lg font-bold text-text-primary">Check your email</h3>
+                            <p className="text-sm text-text-secondary leading-relaxed">
+                                We've sent a magic authorization link to <span className="font-semibold text-text-primary">{email}</span>. Click it to log in securely.
+                            </p>
+                            <button
+                                onClick={() => setLinkSent(false)}
+                                className="text-xs text-text-secondary hover:text-text-primary underline mt-2 cursor-pointer"
+                            >
+                                Try a different email address
+                            </button>
                         </div>
-
-                        {/* OTP Entry */}
-                        {showOTP && !emailVerified && (
-                            <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-4 pt-1">
-                                <div className="text-center">
-                                    <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-1">Verification Code</p>
-                                    <p className="text-sm text-text-secondary">Sent to <span className="font-medium text-text-primary">{email}</span></p>
-                                </div>
-                                <label htmlFor="otp" className="sr-only">6-Digit Verification Code</label>
-                                <input
-                                    id="otp"
-                                    type="text"
-                                    maxLength={6}
-                                    placeholder="000000"
-                                    className="form-input text-2xl font-mono tracking-[0.5em] text-center"
-                                    value={otp}
-                                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                                />
-                                <div className="grid grid-cols-2 gap-3">
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowOTP(false)}
-                                        className="btn-ghost !py-2.5 text-sm cursor-pointer"
-                                    >
-                                        Back
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleVerifyOTP}
-                                        disabled={loading}
-                                        className="btn-primary !py-2.5 text-sm cursor-pointer"
-                                    >
-                                        {loading ? <FiLoader className="animate-spin" size={14} /> : 'Verify'}
-                                    </button>
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {/* Verified state */}
-                        {emailVerified && (
-                            <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
-                                <div className="flex items-center gap-3 p-3.5 rounded-xl bg-green-50 dark:bg-green-950/20 border border-green-200 dark:border-green-800">
-                                    <FiCheckCircle className="text-success flex-shrink-0" size={18} />
-                                    <div>
-                                        <p className="text-xs font-semibold text-success">Email Verified</p>
-                                        <p className="text-xs text-text-secondary truncate">{email}</p>
+                    ) : (
+                        <form onSubmit={handleSendMagicLink} className="space-y-5">
+                            <div className="space-y-4">
+                                {/* Email */}
+                                <div>
+                                    <label htmlFor="email" className="block text-sm font-medium mb-1.5">Email Address</label>
+                                    <div className="relative">
+                                        <FiMail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary" size={16} />
+                                        <input
+                                            id="email"
+                                            type="email"
+                                            required
+                                            className="form-input pl-10"
+                                            placeholder="you@example.com"
+                                            value={email}
+                                            onChange={(e) => setEmail(e.target.value)}
+                                        />
                                     </div>
                                 </div>
+
                                 <button
                                     type="submit"
-                                    disabled={loading}
-                                    className="btn-primary w-full !py-3.5 cursor-pointer"
+                                    disabled={loading || !email}
+                                    className="btn-primary w-full cursor-pointer text-center"
                                 >
-                                    {loading ? <FiLoader className="animate-spin" size={16} /> : <>Sign In <FiArrowRight size={16} /></>}
+                                    {loading ? (
+                                        <FiLoader className="animate-spin" size={16} />
+                                    ) : (
+                                        <><FiKey size={16} /> Send Magic Login Link</>
+                                    )}
                                 </button>
-                            </motion.div>
-                        )}
-                    </form>
+                            </div>
+                        </form>
+                    )}
 
                     {/* OR Divider */}
                     <div className="flex items-center my-6">
@@ -370,8 +263,8 @@ const SignIn = () => {
                     <div className="mt-6 pt-5 text-center border-t border-border">
                         <p className="text-sm text-text-secondary">
                             Don't have an account?{' '}
-                            <button onClick={() => navigate('/signup')} className="font-semibold ml-1 transition-colors text-brand-accent hover:underline cursor-pointer">
-                                Create Account
+                            <button onClick={() => setLinkSent(false)} className="font-semibold ml-1 transition-colors text-brand-accent hover:underline cursor-pointer">
+                                Register via Magic Link
                             </button>
                         </p>
                     </div>

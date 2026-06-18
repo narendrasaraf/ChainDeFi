@@ -72,6 +72,65 @@ class UserService {
         };
     }
 
+    async firebaseLogin(idToken) {
+        if (!idToken) {
+            throw new ValidationError('Firebase ID token is required');
+        }
+
+        let decodedToken;
+        try {
+            const { getAuth } = require('../config/firebaseAdmin');
+            const authInstance = getAuth();
+            if (!authInstance) {
+                throw new Error('Firebase Auth is not initialized');
+            }
+            decodedToken = await authInstance.verifyIdToken(idToken);
+        } catch (error) {
+            logger.error('Firebase token verification failed', error);
+            throw new UnauthorizedError('Invalid or expired Firebase authentication token');
+        }
+
+        const email = decodedToken.email ? decodedToken.email.toLowerCase() : null;
+        const name = decodedToken.name || decodedToken.email?.split('@')[0] || 'Firebase User';
+
+        if (!email) {
+            throw new ValidationError('Authentication token does not contain a valid email address');
+        }
+
+        let user = await this.userRepository.findByEmail(email);
+        let isNewUser = false;
+
+        if (!user) {
+            isNewUser = true;
+            // Generate a secure, random password for schema validation compatibility
+            const secureRandomPassword = crypto.randomBytes ? crypto.randomBytes(32).toString('hex') : Math.random().toString(36);
+            const salt = await bcrypt.genSalt(10);
+            const hashedPassword = await bcrypt.hash(secureRandomPassword, salt);
+
+            user = await this.userRepository.create({
+                name,
+                email,
+                password: hashedPassword,
+                role: 'Unassigned',
+                kycStatus: 'Pending',
+            });
+            logger.info('Created new user via Firebase Auth', { userId: user.id, email });
+        } else {
+            logger.info('User logged in via Firebase Auth', { userId: user.id, email });
+        }
+
+        return {
+            _id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            kycStatus: user.kycStatus,
+            walletAddress: user.walletAddress,
+            token: this._generateToken(user._id),
+            isNewUser
+        };
+    }
+
     generateWalletNonce(walletAddress) {
         const normalized = walletAddress.toLowerCase();
         const nonce = `PanCred Authentication: ${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -266,6 +325,19 @@ class UserService {
 
         const user = await this.userRepository.findById(userId);
         if (!user) throw new NotFoundError('User not found');
+
+        const normalizedWalletAddress = walletAddress.toLowerCase();
+
+        // 1. Check if user already has a different wallet linked
+        if (user.walletAddress && user.walletAddress.toLowerCase() !== normalizedWalletAddress) {
+            throw new ValidationError('This account is already associated with a different wallet address. You cannot bind a second wallet.');
+        }
+
+        // 2. Check if this wallet is already linked to another account
+        const existingUserWithWallet = await this.userRepository.findByWalletAddress(normalizedWalletAddress);
+        if (existingUserWithWallet && existingUserWithWallet.id !== userId) {
+            throw new ValidationError('This wallet address is already linked to another account.');
+        }
 
         const kycDetails = {
             documentType,
